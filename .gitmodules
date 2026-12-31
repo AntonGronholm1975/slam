@@ -1,0 +1,4 @@
+[submodule "plugins/orbslam3/ORB_SLAM3"]
+	path = plugins/orbslam3/ORB_SLAM3
+	url = https://github.com/AntonGronholm1975/ORB_SLAM3.git
+	branch = slam-sdk
