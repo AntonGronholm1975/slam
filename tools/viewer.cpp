@@ -2,6 +2,8 @@
 
 #ifdef SLAM_WITH_VIEWER
 
+#include "source.hpp"
+
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -11,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 
 namespace slam::cli {
@@ -34,12 +37,33 @@ struct Viewer::Impl {
 
     std::optional<Timestamp> first;
     std::optional<Timestamp> mapShown;
-    std::atomic<double> seconds{0};  ///< of the latest frame
+    /// Time of the recording minus the steady clock, from the latest frame.
+    std::atomic<double> clockOffset{std::numeric_limits<double>::quiet_NaN()};
+    std::optional<CameraMount> mount;
+    bool showsMap = false;
+    bool showsMarks = false;
 
-    std::vector<std::vector<rerun::Position3D>> trajectory;
+    /// The part of the trajectory that still grows. Finished parts are logged once.
+    std::vector<rerun::Position3D> trajectory;
+    int trajectoryParts = 0;
+    int clearedParts = 0;  ///< parts before this one belong to an earlier map
     Timestamp trajectoryAdded = 0;
     Timestamp trajectoryShown = 0;
     std::optional<TrackingState> state;
+
+    void logTrajectory() {
+        if (trajectory.size() < 2) return;
+        const std::vector<rerun::LineStrip3D> strips{rerun::LineStrip3D(trajectory)};
+        stream.log("world/trajectory/" + std::to_string(trajectoryParts),
+                   rerun::LineStrips3D(strips).with_colors({rerun::Color(255, 200, 0)}));
+    }
+
+    void finishTrajectoryPart() {
+        if (trajectory.empty()) return;
+        logTrajectory();
+        trajectory.clear();
+        ++trajectoryParts;
+    }
 
     /// Where a point of the world frame is on the floor plan image.
     rerun::Position2D pixel(const Eigen::Vector2d& world) const {
@@ -131,12 +155,17 @@ void Viewer::plan(const AlignedPlan& aligned) {
                           static_cast<std::uint32_t>(plan.height)}));
 }
 
+void Viewer::mount(const CameraMount& mount) {
+    if (impl_) impl_->mount = mount;
+}
+
 void Viewer::frame(Timestamp time, const cv::Mat& image, const TrackingResult& result) {
     if (!impl_) return;
     auto& stream = impl_->stream;
     if (!impl_->first) impl_->first = time;
-    impl_->seconds = toSeconds(time - *impl_->first);
-    stream.set_time_duration_secs("time", impl_->seconds);
+    const double seconds = toSeconds(time - *impl_->first);
+    impl_->clockOffset = seconds - toSeconds(steadyNow());
+    stream.set_time_duration_secs("time", seconds);
 
     cv::Mat shown = image;
     if (!impl_->undistortX.empty() && image.size() == impl_->undistortX.size()) {
@@ -155,9 +184,7 @@ void Viewer::frame(Timestamp time, const cv::Mat& image, const TrackingResult& r
     }
     if (!result.pose) {
         // Start a new line afterwards, instead of bridging the gap.
-        if (!impl_->trajectory.empty() && !impl_->trajectory.back().empty()) {
-            impl_->trajectory.emplace_back();
-        }
+        impl_->finishTrajectoryPart();
         if (impl_->aligned) stream.log("plan/robot", rerun::Clear::FLAT);
         return;
     }
@@ -173,23 +200,24 @@ void Viewer::frame(Timestamp time, const cv::Mat& image, const TrackingResult& r
                                        rerun::encodings::Mat3x3(columns))));
 
     // Five points per second are enough, and keep the recording small.
-    if (impl_->trajectory.empty()) impl_->trajectory.emplace_back();
-    if (impl_->trajectory.back().empty() || time - impl_->trajectoryAdded >= 200'000'000) {
-        impl_->trajectory.back().push_back(at);
+    auto& part = impl_->trajectory;
+    if (part.empty() || time - impl_->trajectoryAdded >= 200'000'000) {
+        part.push_back(at);
         impl_->trajectoryAdded = time;
     }
+    if (part.size() >= 100) {
+        // So each update stays small however long the run is.
+        impl_->finishTrajectoryPart();
+        part.push_back(at);
+    }
     if (time - impl_->trajectoryShown >= 500'000'000) {
-        std::vector<rerun::LineStrip3D> strips;
-        for (const auto& part : impl_->trajectory) {
-            if (part.size() > 1) strips.emplace_back(part);
-        }
-        stream.log("world/trajectory",
-                   rerun::LineStrips3D(strips).with_colors({rerun::Color(255, 200, 0)}));
+        impl_->logTrajectory();
         impl_->trajectoryShown = time;
     }
 
     if (impl_->aligned) {
-        const auto world = impl_->aligned->alignment.toWorld(pose);
+        auto world = impl_->aligned->alignment.toWorld(pose);
+        if (impl_->mount) world = robotFromCamera(world, *impl_->mount);
         const Eigen::Vector2d here(world.x, world.y);
         const auto from = impl_->pixel(here);
         const auto to = impl_->pixel(
@@ -210,7 +238,22 @@ bool Viewer::wantsMap(Timestamp time) {
 }
 
 void Viewer::map(const MapSnapshot& snapshot) {
-    if (!impl_ || snapshot.keyframes.empty()) return;
+    if (!impl_) return;
+    if (snapshot.keyframes.empty()) {
+        // A new map has its own coordinates: nothing of the old one belongs in it.
+        if (!impl_->showsMap) return;
+        impl_->showsMap = false;
+        impl_->trajectory.clear();
+        for (int part = impl_->clearedParts; part <= impl_->trajectoryParts; ++part) {
+            impl_->stream.log("world/trajectory/" + std::to_string(part), rerun::Clear::FLAT);
+        }
+        impl_->clearedParts = ++impl_->trajectoryParts;
+        for (const char* path : {"world/points", "world/keyframes", "plan/keyframes"}) {
+            impl_->stream.log(path, rerun::Clear::FLAT);
+        }
+        return;
+    }
+    impl_->showsMap = true;
 
     std::vector<rerun::Position3D> points;
     points.reserve(snapshot.points.size());
@@ -239,7 +282,15 @@ void Viewer::map(const MapSnapshot& snapshot) {
 }
 
 void Viewer::marks(const std::vector<Mark>& marks) {
-    if (!impl_ || marks.empty()) return;
+    if (!impl_) return;
+    if (marks.empty()) {
+        if (!impl_->showsMarks) return;
+        impl_->showsMarks = false;
+        impl_->stream.log("world/marks", rerun::Clear::FLAT);
+        impl_->stream.log("plan/marks", rerun::Clear::FLAT);
+        return;
+    }
+    impl_->showsMarks = true;
     std::vector<rerun::Position3D> points;
     std::vector<rerun::components::Text> names;
     for (const auto& mark : marks) {
@@ -264,14 +315,18 @@ void Viewer::route(const Route& route) {
     if (!impl_ || !impl_->aligned) return;
     std::vector<rerun::Position2D> points;
     for (const auto& point : route) points.push_back(impl_->pixel(point));
-    impl_->stream.log("plan/route", rerun::LineStrips2D({rerun::LineStrip2D(points)})
+    const std::vector<rerun::LineStrip2D> strips{rerun::LineStrip2D(points)};
+    impl_->stream.log("plan/route", rerun::LineStrips2D(strips)
                                         .with_radii({impl_->planSize() / 400})
                                         .with_colors({rerun::Color(255, 140, 0)}));
 }
 
 void Viewer::velocity(const VelocityCommand& command) {
     if (!impl_) return;
-    impl_->stream.set_time_duration_secs("time", impl_->seconds);
+    // Its own clock, so that the plot shows when the robot stopped even if the frames did too.
+    const double offset = impl_->clockOffset;
+    if (std::isnan(offset)) return;  // nothing to relate to before the first frame
+    impl_->stream.set_time_duration_secs("time", toSeconds(steadyNow()) + offset);
     impl_->stream.log("drive/linear", rerun::Scalars(command.linear));
     impl_->stream.log("drive/angular", rerun::Scalars(command.angular));
 }
@@ -294,6 +349,7 @@ Viewer::Viewer(const Args& args, bool required) {
 Viewer::~Viewer() = default;
 void Viewer::camera(const CameraModel&) {}
 void Viewer::plan(const AlignedPlan&) {}
+void Viewer::mount(const CameraMount&) {}
 void Viewer::frame(Timestamp, const cv::Mat&, const TrackingResult&) {}
 bool Viewer::wantsMap(Timestamp) { return false; }
 void Viewer::map(const MapSnapshot&) {}

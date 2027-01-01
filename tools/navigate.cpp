@@ -157,6 +157,7 @@ int navigate(const Args& args, std::ostream& out) {
 
     std::signal(SIGPIPE, SIG_IGN);  // JsonDrive reports it
     Viewer viewer(args);
+    viewer.mount(mount);
     JsonDrive drive(out, viewer);
     DriveLoop loop(drive, follower);
     constexpr int kMaxRoutes = 10;

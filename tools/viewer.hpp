@@ -26,6 +26,8 @@ public:
     /// Call before the first frame.
     void camera(const CameraModel& camera);
     void plan(const AlignedPlan& aligned);
+    /// Where the camera sits, so that the plan shows the robot and not the camera.
+    void mount(const CameraMount& mount);
 
     void frame(Timestamp time, const cv::Mat& image, const TrackingResult& result);
     /// True twice per second of frame time. Then pass a snapshot to map().
