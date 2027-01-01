@@ -24,6 +24,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME script_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_scripts.py)
   add_test(NAME motor_bridge_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_motor_bridge.py)
   if(SLAM_BUILD_TOOLS)
+    add_test(NAME viewer_tests
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_viewer.py
+              $<TARGET_FILE:slam_cli> $<TARGET_FILE:slam_engine_fake> ${SLAM_BUILD_VIEWER})
     add_library(slam_test_no_rename MODULE no_rename.cpp)
     add_test(NAME plan_transfer_tests
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_plan_transfer.py

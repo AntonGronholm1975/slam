@@ -97,6 +97,12 @@ another way.
 The robot is connected by implementing `IRobotDrive`. Commands are sent from a separate thread, so the
 robot also stops when the camera or the engine hangs. See [planning and driving](navigation.md).
 
+## Viewer
+
+The viewer is optional and engine independent: it only sees the neutral types of the SDK. It is part of
+the `slam` tool, built with `SLAM_BUILD_VIEWER`, and uses [Rerun](https://rerun.io) (MIT or Apache-2.0),
+which can also receive data from another computer. See [the viewer](viewer.md).
+
 ## Safety
 
 This software is **not certified for safety-critical use**.

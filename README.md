@@ -32,6 +32,7 @@ build/bin/slam localize --map maps/home --camera 0
 - [Mapping and localization](docs/mapping.md)
 - [Floor plans, and moving maps between computers](docs/floorplans.md)
 - [Planning and driving](docs/navigation.md)
+- [Viewer, and replaying test recordings](docs/viewer.md)
 - [Design](docs/design.md)
 - [Adding an engine](docs/adding-an-engine.md)
 - [ORB-SLAM3 engine](plugins/orbslam3/README.md)

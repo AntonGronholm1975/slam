@@ -38,6 +38,7 @@ cmake --preset sanitize && cmake --build --preset sanitize && ctest --preset san
 |-----------------------|---------|---------|
 | `SLAM_BUILD_TOOLS`    | ON if OpenCV is found | The `slam` command line program |
 | `SLAM_BUILD_ORBSLAM3` | ON if OpenCV and the submodule are present | The ORB-SLAM3 plugin (GPL-3.0) |
+| `SLAM_BUILD_VIEWER`   | OFF | The [viewer](viewer.md) in `slam`; downloads Rerun and Apache Arrow |
 | `SLAM_BUILD_TESTS`    | ON | Unit tests |
 | `SLAM_IGNORE_CONDA`   | ON | Keeps Anaconda libraries out of the build |
 

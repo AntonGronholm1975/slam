@@ -66,7 +66,9 @@ if(OpenCV_FOUND AND EXISTS ${PROJECT_SOURCE_DIR}/plugins/orbslam3/ORB_SLAM3/CMak
   set(slam_has_orbslam3 ON)
 endif()
 option(SLAM_BUILD_ORBSLAM3 "Build the GPL ORB-SLAM3 engine plugin" ${slam_has_orbslam3})
-message(STATUS "slam: tools ${SLAM_BUILD_TOOLS}, ORB-SLAM3 plugin ${SLAM_BUILD_ORBSLAM3}")
+option(SLAM_BUILD_VIEWER "Build the viewer into the slam tool (downloads Rerun and Apache Arrow)" OFF)
+message(STATUS "slam: tools ${SLAM_BUILD_TOOLS}, ORB-SLAM3 plugin ${SLAM_BUILD_ORBSLAM3}, "
+  "viewer ${SLAM_BUILD_VIEWER}")
 
 if(SLAM_BUILD_TOOLS)
   find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc imgcodecs videoio highgui calib3d)

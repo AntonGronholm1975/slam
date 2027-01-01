@@ -96,7 +96,7 @@ void drawRoute(const FloorPlan& plan, const OccupancyGrid& grid, const PlannerOp
 /// Prints one JSON line per command, for the program that controls the motors.
 class JsonDrive final : public IRobotDrive {
 public:
-    explicit JsonDrive(std::ostream& out) : out_(out) {}
+    JsonDrive(std::ostream& out, Viewer& viewer) : out_(out), viewer_(viewer) {}
     void drive(const VelocityCommand& command) override { write(command); }
     void stop() override { write({}); }
 
@@ -105,8 +105,10 @@ private:
         out_ << nlohmann::json{{"linear", command.linear}, {"angular", command.angular}}.dump()
              << std::endl;
         if (!out_) throw Error("the program reading the commands is gone");
+        viewer_.velocity(command);
     }
     std::ostream& out_;
+    Viewer& viewer_;
 };
 
 }  // namespace
@@ -154,12 +156,13 @@ int navigate(const Args& args, std::ostream& out) {
               << std::endl;
 
     std::signal(SIGPIPE, SIG_IGN);  // JsonDrive reports it
-    JsonDrive drive(out);
+    Viewer viewer(args);
+    JsonDrive drive(out, viewer);
     DriveLoop loop(drive, follower);
     constexpr int kMaxRoutes = 10;
     int routes = 0;
     FollowState shown = FollowState::Stopped;
-    followCamera(args, dir, bundle, [&](const TrackingResult& result, Timestamp received) {
+    followCamera(args, dir, bundle, viewer, [&](const TrackingResult& result, Timestamp received) {
         std::optional<Pose2d> robot;
         if (result.pose) robot = robotFromCamera(aligned.alignment.toWorld(*result.pose), mount);
         loop.setPose(robot, received);
@@ -170,6 +173,7 @@ int navigate(const Args& args, std::ostream& out) {
             auto route = planRoute(*grid, {robot->x, robot->y}, goal, planner);
             std::cerr << (routes ? "left the route, new one: " : "route: ") << toJson(route).dump()
                       << std::endl;
+            viewer.route(route);
             loop.follow(std::move(route), {grid, planner.robotRadius});
             ++routes;
             state = loop.settledState();

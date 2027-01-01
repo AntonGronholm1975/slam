@@ -195,7 +195,9 @@ int map(const Args& args) {
 
     const bool fast = args.has("fast");
     Preview preview(args);
+    Viewer viewer(args);
     args.rejectUnknown();
+    viewer.camera(config.camera);
 
     Pacer pacer(!source->live() && !fast);
     CommandInput input;
@@ -256,6 +258,22 @@ int map(const Args& args) {
             std::cerr << "frame " << frames << ": " << stateName(state) << std::endl;
         }
         if (!firstTime) firstTime = captured.time;
+
+        viewer.frame(captured.time, captured.image, result);
+        if (viewer.wantsMap(captured.time)) {
+            const auto snapshot = engine->snapshot();
+            viewer.map(snapshot);
+            std::vector<Mark> placed;
+            for (const auto& mark : marks) {
+                try {
+                    const auto resolved = mark.recorder.resolve(snapshot);
+                    placed.insert(placed.end(), resolved.begin(), resolved.end());
+                } catch (const Error&) {
+                    // Not part of the map that is being built right now.
+                }
+            }
+            viewer.marks(placed);
+        }
 
         pollMappingCommands(input, stop, names);
         const int key = preview.show(captured.image, std::string(stateName(state)) +
@@ -322,6 +340,8 @@ int map(const Args& args) {
     }
     bundle.save(out);
     unfinished.saved = true;
+    viewer.map(bundle.map);
+    viewer.marks(bundle.marks);
     engine->stop();
     std::cerr << "saved " << bundle.map.keyframes.size() << " keyframes, "
               << bundle.map.points.size() << " points and " << bundle.marks.size() << " marks to "
@@ -331,7 +351,8 @@ int map(const Args& args) {
 }
 
 FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle& bundle,
-                         const FrameHandler& onFrame, const std::function<void()>& onEnd) {
+                         Viewer& viewer, const FrameHandler& onFrame,
+                         const std::function<void()>& onEnd) {
     EngineConfig config;
     config.mode = bundle.mode;
     config.camera = args.has("calib") ? CameraModel::load(args.get("calib")) : bundle.camera;
@@ -348,6 +369,12 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
     const bool fast = args.has("fast");
     Preview preview(args);
     args.rejectUnknown();
+    if (viewer.enabled()) {
+        viewer.camera(config.camera);
+        if (const auto aligned = AlignedPlan::load(dir)) viewer.plan(*aligned);
+        viewer.map(bundle.map);
+        viewer.marks(bundle.marks);
+    }
 
     Pacer pacer(!source->live() && !fast);
     CommandInput input;
@@ -398,6 +425,7 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
         const auto result = engine->process(toFrame(captured));
         ++counts.frames;
         if (result.pose) ++counts.tracked;
+        viewer.frame(captured.time, captured.image, result);
         if (!onFrame(result, received)) stop = true;
         pollLocalizeCommands(input, stop);
         const int key = preview.show(captured.image, stateName(result.state));
@@ -413,7 +441,8 @@ int localize(const Args& args, std::ostream& out) {
     const fs::path dir = args.require("map");
     const auto bundle = MapBundle::load(dir);
     const auto aligned = AlignedPlan::load(dir);
-    const auto counts = followCamera(args, dir, bundle, [&](const TrackingResult& result, Timestamp) {
+    Viewer viewer(args);
+    const auto counts = followCamera(args, dir, bundle, viewer, [&](const TrackingResult& result, Timestamp) {
         nlohmann::json line{{"time_ns", result.time}, {"state", stateName(result.state)}};
         if (result.pose) {
             const Eigen::Vector3d p = result.pose->translation();
@@ -430,6 +459,18 @@ int localize(const Args& args, std::ostream& out) {
     });
     std::cerr << "localized " << counts.tracked << " of " << counts.frames << " frames" << std::endl;
     return counts.tracked > 0 ? 0 : 2;
+}
+
+int show(const Args& args) {
+    const fs::path dir = args.require("map");
+    const auto bundle = MapBundle::load(dir);
+    const auto aligned = AlignedPlan::load(dir);
+    Viewer viewer(args, true);
+    args.rejectUnknown();
+    if (aligned) viewer.plan(*aligned);
+    viewer.map(bundle.map);
+    viewer.marks(bundle.marks);
+    return 0;
 }
 
 int info(const Args& args, std::ostream& out) {
