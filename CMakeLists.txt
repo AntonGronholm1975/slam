@@ -55,6 +55,10 @@ target_link_libraries(slam_core
 slam_add_library(map src/map/bundle.cpp src/map/floorplan.cpp)
 target_link_libraries(slam_map PUBLIC slam::core PRIVATE nlohmann_json::nlohmann_json)
 
+find_package(Threads REQUIRED)
+slam_add_library(nav src/nav/follower.cpp src/nav/planner.cpp)
+target_link_libraries(slam_nav PUBLIC slam::map Threads::Threads)
+
 find_package(OpenCV 4 QUIET COMPONENTS core imgproc imgcodecs videoio highgui calib3d)
 option(SLAM_BUILD_TOOLS "Build the command line tool (needs OpenCV)" ${OpenCV_FOUND})
 set(slam_has_orbslam3 OFF)
@@ -78,7 +82,7 @@ if(SLAM_BUILD_TESTS)
 endif()
 
 include(CMakePackageConfigHelpers)
-install(TARGETS slam_core slam_map EXPORT slamTargets
+install(TARGETS slam_core slam_map slam_nav EXPORT slamTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/slam DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

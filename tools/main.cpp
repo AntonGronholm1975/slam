@@ -32,7 +32,11 @@ const char* kUsage =
     "            (--resolution METRES_PER_PIXEL | --measure X1,Y1,X2,Y2,METRES)\n"
     "  export    --map MAP --out FILE.tar.gz\n"
     "  import    --in FILE.tar.gz --out MAP\n"
+    "  plan      --map MAP --from PLACE --to PLACE [--robot-radius METRES] [--overlay IMAGE]\n"
+    "  navigate  --map MAP --to PLACE <source> [--robot-radius METRES] [--max-speed M/S]\n"
+    "            [--max-turn-rate RAD/S] [--camera-forward METRES]\n"
     "\n"
+    "PLACE: a mark, or X,Y in metres on the floor plan\n"
     "<source>: --camera N | --video FILE | --dataset DIR [--depth-factor F] [--fast]\n"
     "common:   --no-preview, --engine NAME, --option key=value\n";
 
@@ -104,6 +108,8 @@ int main(int argc, char** argv) {
         if (command == "align") return align(args);
         if (command == "export") return exportMap(args);
         if (command == "import") return importMap(args);
+        if (command == "plan") return plan(args, out);
+        if (command == "navigate") return navigate(args, out);
         std::cerr << "unknown command '" << command << "'\n" << kUsage;
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << std::endl;
