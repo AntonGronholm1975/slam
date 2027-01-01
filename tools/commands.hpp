@@ -4,6 +4,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <filesystem>
 #include <iosfwd>
 #include <string>
 #include <vector>
@@ -40,5 +41,11 @@ int record(const Args& args);
 int map(const Args& args);
 int localize(const Args& args, std::ostream& out);
 int info(const Args& args, std::ostream& out);
+int align(const Args& args);
+int exportMap(const Args& args);
+int importMap(const Args& args);
+
+/// After extending a map: aligns the new map with the floor plan of the old one.
+void carryAlignment(const std::filesystem::path& from, const std::filesystem::path& to);
 
 }  // namespace slam::cli

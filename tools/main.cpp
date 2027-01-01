@@ -28,6 +28,10 @@ const char* kUsage =
     "  map       --calib camera.json --out MAP <source> [--load OLDMAP] [--mode mono|rgbd]\n"
     "  localize  --map MAP <source>\n"
     "  info      --map MAP\n"
+    "  align     --map MAP --plan IMAGE --point NAME=X,Y --point NAME=X,Y ... [--overlay IMAGE]\n"
+    "            (--resolution METRES_PER_PIXEL | --measure X1,Y1,X2,Y2,METRES)\n"
+    "  export    --map MAP --out FILE.tar.gz\n"
+    "  import    --in FILE.tar.gz --out MAP\n"
     "\n"
     "<source>: --camera N | --video FILE | --dataset DIR [--depth-factor F] [--fast]\n"
     "common:   --no-preview, --engine NAME, --option key=value\n";
@@ -97,6 +101,9 @@ int main(int argc, char** argv) {
         if (command == "map") return map(args);
         if (command == "localize") return localize(args, out);
         if (command == "info") return info(args, out);
+        if (command == "align") return align(args);
+        if (command == "export") return exportMap(args);
+        if (command == "import") return importMap(args);
         std::cerr << "unknown command '" << command << "'\n" << kUsage;
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << std::endl;

@@ -50,6 +50,8 @@ Each frame gives one JSON line on standard output (log messages go to standard e
 `state` is `initializing`, `tracking` or `lost`; the pose is only present while the camera is
 located. The exit status is 2 if it never was.
 
+On a map with a [floor plan](floorplans.md), each line also has the position on the plan in metres.
+
 ## Inspect
 
 ```sh

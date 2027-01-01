@@ -262,3 +262,16 @@ TEST(Marks, AppliesScaleCorrectionAndFallsBackForOneAnchor) {
     corrected.keyframes.pop_back();
     EXPECT_TRUE(recorder.resolve(corrected).at(0).position.isApprox(Eigen::Vector3d(0.1, 0, 0)));
 }
+
+TEST(Marks, SurviveHeavyKeyframeCulling) {
+    slam::MapSnapshot now;
+    for (int i = 0; i < 20; ++i) {
+        slam::Keyframe kf{static_cast<std::uint64_t>(i), i, slam::Pose::Identity()};
+        kf.pose.translation().x() = 0.1 * i;
+        now.keyframes.push_back(kf);
+    }
+    slam::MarkRecorder recorder;
+    recorder.add("start", slam::Pose::Identity(), now);
+    now.keyframes.erase(now.keyframes.begin(), now.keyframes.begin() + 15);
+    EXPECT_TRUE(recorder.resolve(now).at(0).position.isZero(1e-12));
+}

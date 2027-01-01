@@ -3,6 +3,7 @@
 
 #include "slam/core/plugin.hpp"
 #include "slam/map/bundle.hpp"
+#include "slam/map/floorplan.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -315,12 +316,14 @@ int map(const Args& args) {
     std::cerr << "saved " << bundle.map.keyframes.size() << " keyframes, "
               << bundle.map.points.size() << " points and " << bundle.marks.size() << " marks to "
               << out.string() << std::endl;
+    if (!previous.empty()) carryAlignment(previous, out);
     return 0;
 }
 
 int localize(const Args& args, std::ostream& out) {
     const fs::path dir = args.require("map");
     const auto bundle = MapBundle::load(dir);
+    const auto aligned = AlignedPlan::load(dir);
 
     EngineConfig config;
     config.mode = bundle.mode;
@@ -358,6 +361,10 @@ int localize(const Args& args, std::ostream& out) {
             const Eigen::Quaterniond q(result.pose->linear());
             line["position"] = {p.x(), p.y(), p.z()};
             line["orientation_xyzw"] = {q.x(), q.y(), q.z(), q.w()};
+            if (aligned) {
+                const auto world = aligned->alignment.toWorld(*result.pose);
+                line["world"] = {{"x", world.x}, {"y", world.y}, {"heading", world.heading}};
+            }
         }
         out << line.dump() << std::endl;
         pollLocalizeCommands(input, stop);
@@ -370,7 +377,9 @@ int localize(const Args& args, std::ostream& out) {
 }
 
 int info(const Args& args, std::ostream& out) {
-    const auto bundle = MapBundle::load(args.require("map"));
+    const fs::path dir = args.require("map");
+    const auto bundle = MapBundle::load(dir);
+    const auto aligned = AlignedPlan::load(dir);
     args.rejectUnknown();
     out << "engine:    " << bundle.engine << " " << bundle.engineVersion << "\n"
         << "mode:      " << toString(bundle.mode) << "\n"
@@ -382,6 +391,12 @@ int info(const Args& args, std::ostream& out) {
     for (const auto& mark : bundle.marks) {
         out << "  " << mark.name << "  " << mark.position.x() << " " << mark.position.y() << " "
             << mark.position.z() << "\n";
+    }
+    if (aligned) {
+        const auto& plan = aligned->plan;
+        out << "plan:      " << plan.width * plan.resolution << " x "
+            << plan.height * plan.resolution << " m, 1 map unit is " << aligned->alignment.scale
+            << " m\n";
     }
     return 0;
 }
