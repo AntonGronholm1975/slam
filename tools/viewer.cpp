@@ -10,11 +10,13 @@
 
 #include <rerun.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <optional>
+#include <set>
 
 namespace slam::cli {
 namespace {
@@ -40,13 +42,14 @@ struct Viewer::Impl {
     /// Time of the recording minus the steady clock, from the latest frame.
     std::atomic<double> clockOffset{std::numeric_limits<double>::quiet_NaN()};
     std::optional<CameraMount> mount;
-    bool showsMap = false;
+    std::set<std::uint64_t> shownKeyframes;  ///< of the latest map that was not empty
     bool showsMarks = false;
 
     /// The part of the trajectory that still grows. Finished parts are logged once.
     std::vector<rerun::Position3D> trajectory;
     int trajectoryParts = 0;
-    int clearedParts = 0;  ///< parts before this one belong to an earlier map
+    int partsBeforeLoss = 0;  ///< parts finished before tracking was last lost
+    int clearedParts = 0;
     Timestamp trajectoryAdded = 0;
     Timestamp trajectoryShown = 0;
     std::optional<TrackingState> state;
@@ -63,6 +66,13 @@ struct Viewer::Impl {
         logTrajectory();
         trajectory.clear();
         ++trajectoryParts;
+    }
+
+    /// For a new map, which has its own coordinates: removes the lines drawn before it began.
+    void clearEarlierTrajectory() {
+        for (; clearedParts < partsBeforeLoss; ++clearedParts) {
+            stream.log("world/trajectory/" + std::to_string(clearedParts), rerun::Clear::FLAT);
+        }
     }
 
     /// Where a point of the world frame is on the floor plan image.
@@ -116,7 +126,9 @@ Viewer::Viewer(const Args& args, bool required) {
     stream.log_static("world", rerun::ViewCoordinates::RDF);  // as the camera: x right, y down
 }
 
-Viewer::~Viewer() = default;
+Viewer::~Viewer() {
+    if (impl_) impl_->logTrajectory();  // what came after the last update
+}
 
 void Viewer::camera(const CameraModel& camera) {
     if (!impl_) return;
@@ -185,6 +197,7 @@ void Viewer::frame(Timestamp time, const cv::Mat& image, const TrackingResult& r
     if (!result.pose) {
         // Start a new line afterwards, instead of bridging the gap.
         impl_->finishTrajectoryPart();
+        impl_->partsBeforeLoss = impl_->trajectoryParts;
         if (impl_->aligned) stream.log("plan/robot", rerun::Clear::FLAT);
         return;
     }
@@ -240,21 +253,23 @@ bool Viewer::wantsMap(Timestamp time) {
 void Viewer::map(const MapSnapshot& snapshot) {
     if (!impl_) return;
     if (snapshot.keyframes.empty()) {
-        // A new map has its own coordinates: nothing of the old one belongs in it.
-        if (!impl_->showsMap) return;
-        impl_->showsMap = false;
-        impl_->trajectory.clear();
-        for (int part = impl_->clearedParts; part <= impl_->trajectoryParts; ++part) {
-            impl_->stream.log("world/trajectory/" + std::to_string(part), rerun::Clear::FLAT);
-        }
-        impl_->clearedParts = ++impl_->trajectoryParts;
+        // Nothing of the earlier map belongs in a new one.
+        if (impl_->shownKeyframes.empty()) return;
+        impl_->shownKeyframes.clear();
+        impl_->clearEarlierTrajectory();
         for (const char* path : {"world/points", "world/keyframes"}) {
             impl_->stream.log(path, rerun::Clear::FLAT);
         }
         if (impl_->aligned) impl_->stream.log("plan/keyframes", rerun::Clear::FLAT);
         return;
     }
-    impl_->showsMap = true;
+    // The engine may have started a new map between two calls: then no keyframe is the same.
+    const bool known = std::any_of(
+        snapshot.keyframes.begin(), snapshot.keyframes.end(),
+        [&](const Keyframe& keyframe) { return impl_->shownKeyframes.count(keyframe.id) > 0; });
+    if (!impl_->shownKeyframes.empty() && !known) impl_->clearEarlierTrajectory();
+    impl_->shownKeyframes.clear();
+    for (const auto& keyframe : snapshot.keyframes) impl_->shownKeyframes.insert(keyframe.id);
 
     std::vector<rerun::Position3D> points;
     points.reserve(snapshot.points.size());
