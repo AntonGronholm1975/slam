@@ -139,7 +139,7 @@ MapBundle MapBundle::load(const fs::path& dir) {
 }
 
 void MarkRecorder::add(const std::string& name, const Pose& cameraPose, const MapSnapshot& now) {
-    constexpr std::size_t kAnchors = 5;  // engines cull redundant keyframes
+    constexpr std::size_t kAnchors = 40;  // engines cull most keyframes of a busy area
     if (now.keyframes.empty()) throw Error("cannot mark: the map has no keyframes yet");
 
     auto nearest = now.keyframes;
@@ -161,8 +161,10 @@ void MarkRecorder::add(const std::string& name, const Pose& cameraPose, const Ma
 std::vector<Mark> MarkRecorder::resolve(const MapSnapshot& final) const {
     std::vector<Mark> marks;
     for (const auto& pending : pending_) {
+        constexpr std::size_t kUsed = 5;  // the closest ones, as corrections differ along the route
         std::vector<std::pair<const Anchor*, const Keyframe*>> surviving;
         for (const auto& anchor : pending.anchors) {
+            if (surviving.size() == kUsed) break;
             const auto kf = std::find_if(final.keyframes.begin(), final.keyframes.end(),
                                          [&](const Keyframe& k) { return k.id == anchor.keyframe; });
             if (kf == final.keyframes.end()) continue;

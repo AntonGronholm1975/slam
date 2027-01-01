@@ -58,14 +58,19 @@ RGB-D maps are metric already, so their scale is kept and only position and rota
 ## Accuracy
 
 Measured with the recording of a real wheeled robot (TUM `freiburg2_pioneer_360`, about 4 x 4 m, three
-marks), replayed against the map made from the same recording:
+marks), replayed against the map made from the same recording. ORB-SLAM3 gives a **different map each
+time**, so this was repeated:
 
-| Mode | Median | 95 % | Largest | Heading, median |
-|------|--------|------|---------|-----------------|
-| one camera | 4 cm | 9 cm | 17 cm | 2 degrees |
-| RGB-D | 7 cm | 14 cm | 19 cm | 3 degrees |
+| Mode | Runs | Typical position error of a run (median) | Failed |
+|------|------|------------------------------------------|--------|
+| one camera | 14 | 3 to 37 cm, half of the runs below 10 cm | 1: a mark was in a part that was never connected |
+| RGB-D | 6 | 4 to 6 cm | 0 |
 
-Marks were placed without human error there. Expect worse in practice and in larger spaces.
+Single positions were up to 0.9 m off in the worst runs. The robot turns quickly in this recording, which
+is hard for one camera; slow driving should do better. Marks were placed without human error.
+
+**Use the mark errors to judge a map.** In these runs they were about as large as the real position
+errors. If they are above 10 to 20 cm with carefully placed marks, map again and keep the better map.
 
 # Moving maps between computers
 

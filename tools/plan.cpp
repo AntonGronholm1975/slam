@@ -113,9 +113,9 @@ void printErrors(const Alignment& alignment, const std::vector<Mark>& marks) {
         std::cerr << "  " << alignment.points[i].name << ": " << errors[i] << " m off" << std::endl;
         worst = std::max(worst, errors[i]);
     }
-    if (worst > 0.3) {
+    if (worst > 0.2) {
         std::cerr << "warning: large errors; check the positions, the plan's resolution and that "
-                     "the plan is not mirrored"
+                     "the plan is not mirrored. If they are right, the map is distorted: map again"
                   << std::endl;
     }
 }
