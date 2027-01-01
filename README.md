@@ -26,6 +26,7 @@ build/bin/slam localize --map maps/home --camera 0
 ## Documentation
 
 - [Building](docs/building.md)
+- [Platforms: Jetson, Qualcomm, Docker](docs/platforms.md)
 - [Camera calibration](docs/calibration.md)
 - [Mapping and localization](docs/mapping.md)
 - [Design](docs/design.md)
