@@ -12,10 +12,12 @@ git submodule update --init
 
 ## License
 
-Everything in this directory, including the engine plugin built from it, is **GPL-3.0** (see
-`ORB_SLAM3/LICENSE`). The rest of the SDK is Apache-2.0 and never links against ORB-SLAM3; it loads
-the plugin at run time. If you distribute a product with this plugin, the GPL applies. For a closed
-product, use another engine or get a commercial license from the ORB-SLAM3 authors.
+ORB-SLAM3 and the engine plugin are **GPL-3.0** (see `ORB_SLAM3/LICENSE`). Bundled third-party code
+retains its own licenses and notice requirements; for example, Sophus is MIT-licensed and requires
+retaining its copyright and permission notices. The rest of the SDK is Apache-2.0 and never links
+against ORB-SLAM3; it loads the plugin at run time. If you distribute a product with this plugin, the
+GPL applies. For a closed product, use another engine or obtain a commercial license and confirm it
+covers the fork-specific contributions; otherwise, obtain the necessary permissions separately.
 
 ## Updating the fork
 
