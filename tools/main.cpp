@@ -28,6 +28,7 @@ const char* kUsage =
     "  map       --calib camera.json --out MAP <source> [--load OLDMAP] [--mode mono|rgbd]\n"
     "  localize  --map MAP <source>\n"
     "  info      --map MAP\n"
+    "  show      --map MAP\n"
     "  align     --map MAP --plan IMAGE --point NAME=X,Y --point NAME=X,Y ... [--overlay IMAGE]\n"
     "            (--resolution METRES_PER_PIXEL | --measure X1,Y1,X2,Y2,METRES)\n"
     "  export    --map MAP --out FILE.tar.gz\n"
@@ -38,7 +39,8 @@ const char* kUsage =
     "\n"
     "PLACE: a mark, or X,Y in metres on the floor plan\n"
     "<source>: --camera N | --video FILE | --dataset DIR [--depth-factor F] [--fast]\n"
-    "common:   --no-preview, --engine NAME, --option key=value\n";
+    "common:   --no-preview, --engine NAME, --option key=value\n"
+    "viewer:   --view | --view-connect URL | --view-save FILE.rrd  (map, localize, navigate, show)\n";
 
 }  // namespace
 
@@ -105,6 +107,7 @@ int main(int argc, char** argv) {
         if (command == "map") return map(args);
         if (command == "localize") return localize(args, out);
         if (command == "info") return info(args, out);
+        if (command == "show") return show(args);
         if (command == "align") return align(args);
         if (command == "export") return exportMap(args);
         if (command == "import") return importMap(args);

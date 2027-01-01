@@ -75,3 +75,23 @@ jobs:
           cmake --preset sanitize
           cmake --build --preset sanitize
           ctest --preset sanitize
+
+  viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev \
+            libopencv-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DSLAM_BUILD_VIEWER=ON -DSLAM_BUILD_ORBSLAM3=OFF
+          cmake --build build -j4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

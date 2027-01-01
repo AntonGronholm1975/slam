@@ -1,6 +1,7 @@
 #pragma once
 
 #include "args.hpp"
+#include "viewer.hpp"
 
 #include "slam/map/bundle.hpp"
 
@@ -44,6 +45,7 @@ int record(const Args& args);
 int map(const Args& args);
 int localize(const Args& args, std::ostream& out);
 int info(const Args& args, std::ostream& out);
+int show(const Args& args);
 int align(const Args& args);
 int exportMap(const Args& args);
 int importMap(const Args& args);
@@ -62,7 +64,7 @@ using FrameHandler = std::function<bool(const TrackingResult&, Timestamp receive
 /// Reads the source and engine options and rejects unknown ones, so read all others before.
 /// `onEnd` is called after the last frame, also after errors, before the slow engine shutdown.
 FrameCounts followCamera(const Args& args, const std::filesystem::path& mapDir,
-                         const MapBundle& bundle, const FrameHandler& onFrame,
+                         const MapBundle& bundle, Viewer& viewer, const FrameHandler& onFrame,
                          const std::function<void()>& onEnd = {});
 
 /// After extending a map: aligns the new map with the floor plan of the old one.

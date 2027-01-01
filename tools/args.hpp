@@ -13,7 +13,7 @@ namespace slam::cli {
 class Args {
 public:
     Args(int argc, char** argv, int first) {
-        static const std::set<std::string> flags{"fast", "no-preview", "fisheye", "help"};
+        static const std::set<std::string> flags{"fast", "no-preview", "fisheye", "help", "view"};
         for (int i = first; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg.rfind("--", 0) != 0) throw Error("unexpected argument '" + arg + "'");
