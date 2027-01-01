@@ -84,5 +84,8 @@ build/bin/slam import --in home.tar.gz --out maps/home       # on the robot
 people you trust: the engine's own files are read by ORB-SLAM3, which was not written to withstand
 manipulated files.
 
+Import, export, and replacing a floor plan require filesystem support for atomic rename operations;
+they fail without modifying the destination if that support is unavailable.
+
 The robot must use the same camera model. If it is another unit, calibrate it and pass its file with
 `localize --calib camera.json`.

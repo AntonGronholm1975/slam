@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -117,6 +120,10 @@ TEST(AlignedPlan, RoundTripAndReplace) {
     EXPECT_FALSE(slam::AlignedPlan::load(dir));
 
     aligned.save(dir);
+    fs::create_directory(dir / "expected_permissions");
+    EXPECT_EQ(fs::status(dir / "floorplan").permissions(),
+              fs::status(dir / "expected_permissions").permissions());
+    fs::remove(dir / "expected_permissions");
     aligned.alignment.scale = 2;
     aligned.alignment.rotation =
         Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitX()).toRotationMatrix();
@@ -166,4 +173,49 @@ TEST(AlignedPlan, InvalidAlignmentKeepsTheOldPlan) {
     ASSERT_NE(at, std::string::npos);
     std::ofstream(dir / "floorplan/floorplan.json") << text.replace(at, 3, "0.0");
     EXPECT_THROW(slam::AlignedPlan::load(dir), slam::Error);
+}
+
+TEST(AlignedPlan, ConcurrentSavesAndLoadsKeepGenerationsTogether) {
+    const auto dir = fs::temp_directory_path() / "slam_test_concurrent_plans";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "manifest.json") << "{}";
+    slam::AlignedPlan initial{smallPlan(), {}};
+    initial.plan.resolution = 1;
+    initial.plan.pixels.assign(6, 1);
+    initial.save(dir);
+
+    std::vector<pid_t> children;
+    for (int value : {2, 3}) {
+        const auto child = fork();
+        ASSERT_GE(child, 0);
+        if (child == 0) {
+            try {
+                slam::AlignedPlan aligned{smallPlan(), {}};
+                aligned.plan.resolution = value;
+                aligned.plan.pixels.assign(6, static_cast<std::uint8_t>(value));
+                for (int i = 0; i < 100; ++i) aligned.save(dir);
+                _exit(0);
+            } catch (...) {
+                _exit(1);
+            }
+        }
+        children.push_back(child);
+    }
+    for (int i = 0; i < 200; ++i) {
+        const auto loaded = slam::AlignedPlan::load(dir);
+        ASSERT_TRUE(loaded);
+        for (const auto pixel : loaded->plan.pixels) {
+            EXPECT_EQ(pixel, loaded->plan.resolution);
+        }
+    }
+    for (const auto child : children) {
+        int status = 0;
+        ASSERT_EQ(waitpid(child, &status, 0), child);
+        EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        EXPECT_NE(entry.path().filename().string().find(".floorplan-"), 0u);
+    }
+    fs::remove_all(dir);
 }

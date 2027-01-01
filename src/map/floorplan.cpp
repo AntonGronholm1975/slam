@@ -6,10 +6,15 @@
 
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <complex>
+#include <cstring>
 #include <fstream>
 
 namespace slam {
@@ -20,6 +25,55 @@ namespace fs = std::filesystem;
 
 constexpr int kFormatVersion = 1;
 constexpr int kMaxSide = 20000;
+
+class MapLock {
+public:
+    MapLock(const fs::path& dir, int operation) {
+        fd_ = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd_ < 0) throw Error("cannot open map " + dir.string() + ": " + std::strerror(errno));
+        int result;
+        do {
+            result = flock(fd_, operation);
+        } while (result != 0 && errno == EINTR);
+        if (result != 0) {
+            const std::string message = std::strerror(errno);
+            close(fd_);
+            throw Error("cannot lock map " + dir.string() + ": " + message);
+        }
+    }
+    ~MapLock() { close(fd_); }
+    MapLock(const MapLock&) = delete;
+    MapLock& operator=(const MapLock&) = delete;
+
+private:
+    int fd_;
+};
+
+class PlanStaging {
+public:
+    explicit PlanStaging(const fs::path& mapDir) {
+        auto pattern = (mapDir / ".floorplan-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw Error("cannot stage floor plan in " + mapDir.string());
+        path_ = pattern;
+        try {
+            fs::create_directory(path_ / "plan");
+        } catch (...) {
+            std::error_code ec;
+            fs::remove_all(path_, ec);
+            throw;
+        }
+    }
+    ~PlanStaging() {
+        std::error_code ec;
+        fs::remove_all(path_, ec);
+    }
+    const fs::path& path() const { return path_; }
+    PlanStaging(const PlanStaging&) = delete;
+    PlanStaging& operator=(const PlanStaging&) = delete;
+
+private:
+    fs::path path_;
+};
 
 /// Up direction in the map frame.
 Eigen::Vector3d estimateUp(const MapSnapshot& map) {
@@ -210,38 +264,30 @@ void AlignedPlan::save(const fs::path& mapDir) const {
                              {"position", {t.x(), t.y(), t.z()}}}},
                            {"points", points}};
 
-    const auto staging = mapDir / "floorplan.new";
-    fs::remove_all(staging);
-    fs::create_directories(staging);
+    const PlanStaging temporary(mapDir);
+    const auto staging = temporary.path() / "plan";
     writePgm(staging / "plan.pgm", plan);
     std::ofstream out(staging / "floorplan.json");
     out << description.dump(2) << '\n';
     out.close();
     if (!out) throw Error("cannot write " + (staging / "floorplan.json").string());
     const auto target = mapDir / "floorplan";
+    const MapLock lock(mapDir, LOCK_EX);
     if (!fs::exists(target)) {
-        fs::rename(staging, target);
-        return;
-    }
-    // Swap, so that there is a complete plan at every moment.
-    if (renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_EXCHANGE) != 0) {
-        const auto previous = mapDir / "floorplan.old";  // file system without that operation
-        fs::remove_all(previous);
-        fs::rename(target, previous);
-        std::error_code failed;
-        fs::rename(staging, target, failed);
-        if (failed) {
-            fs::rename(previous, target);
-            throw Error("cannot replace " + target.string() + ": " + failed.message());
+        if (renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) != 0) {
+            throw Error("cannot publish " + target.string() + ": " + std::strerror(errno));
         }
-        fs::remove_all(previous);
         return;
     }
-    fs::remove_all(staging);
+    if (renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_EXCHANGE) != 0) {
+        throw Error("cannot replace " + target.string() + ": " + std::strerror(errno));
+    }
 }
 
 std::optional<AlignedPlan> AlignedPlan::load(const fs::path& mapDir) {
     const auto dir = mapDir / "floorplan";
+    if (!fs::exists(mapDir)) return std::nullopt;
+    const MapLock lock(mapDir, LOCK_SH);
     if (!fs::exists(dir)) return std::nullopt;
     std::ifstream in(dir / "floorplan.json");
     if (!in) throw Error("cannot read " + (dir / "floorplan.json").string());

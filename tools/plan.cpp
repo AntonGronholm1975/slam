@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 
@@ -189,9 +190,7 @@ private:
 void publish(const fs::path& from, const fs::path& to) {
     if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) return;
     if (errno == EEXIST) throw Error(to.string() + " exists already");
-    // Not every file system has that operation.
-    if (fs::exists(fs::symlink_status(to))) throw Error(to.string() + " exists already");
-    fs::rename(from, to);
+    throw Error("cannot publish " + to.string() + ": " + std::strerror(errno));
 }
 
 }  // namespace
@@ -268,7 +267,9 @@ int importMap(const Args& args) {
     const fs::path out = newPath(args.require("out"));
     args.rejectUnknown();
     if (!fs::is_regular_file(in)) throw Error("cannot read " + in.string());
-    const auto archive = fs::absolute(in).string();
+    const Staging staging(out);
+    const auto archive = (staging.path() / "input.tar.gz").string();
+    fs::copy_file(in, archive);
 
     std::istringstream members(run({"tar", "--list", "--verbose", "--gzip", "--file", archive}));
     for (std::string member; std::getline(members, member);) {
@@ -276,7 +277,6 @@ int importMap(const Args& args) {
             throw Error("the archive contains links or special files; refusing it");
         }
     }
-    const Staging staging(out);
     const auto map = staging.path() / "map";
     fs::create_directory(map);
     run({"tar", "--extract", "--gzip", "--file", archive, "--no-same-owner",
@@ -285,9 +285,13 @@ int importMap(const Args& args) {
     AlignedPlan::load(map);
     bool hasEngineData = false;
     if (fs::is_directory(MapBundle::engineDir(map))) {
-        for (const auto& file : fs::directory_iterator(MapBundle::engineDir(map))) {
+        for (const auto& file : fs::recursive_directory_iterator(MapBundle::engineDir(map))) {
             hasEngineData = hasEngineData || (file.is_regular_file() && file.file_size() > 0);
         }
+    }
+    if (bundle.engine == "orbslam3") {
+        const auto atlas = MapBundle::engineDir(map) / "atlas.osa";
+        hasEngineData = fs::is_regular_file(atlas) && fs::file_size(atlas) > 0;
     }
     if (!hasEngineData) throw Error("the archive has no engine data");
     publish(map, out);
