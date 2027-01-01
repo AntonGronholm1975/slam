@@ -51,6 +51,23 @@ target_link_libraries(slam_core
 slam_add_library(map src/map/bundle.cpp)
 target_link_libraries(slam_map PUBLIC slam::core PRIVATE nlohmann_json::nlohmann_json)
 
+find_package(OpenCV 4 QUIET COMPONENTS core imgproc imgcodecs videoio highgui calib3d)
+option(SLAM_BUILD_TOOLS "Build the command line tool (needs OpenCV)" ${OpenCV_FOUND})
+set(slam_has_orbslam3 OFF)
+if(OpenCV_FOUND AND EXISTS ${PROJECT_SOURCE_DIR}/plugins/orbslam3/ORB_SLAM3/CMakeLists.txt)
+  set(slam_has_orbslam3 ON)
+endif()
+option(SLAM_BUILD_ORBSLAM3 "Build the GPL ORB-SLAM3 engine plugin" ${slam_has_orbslam3})
+message(STATUS "slam: tools ${SLAM_BUILD_TOOLS}, ORB-SLAM3 plugin ${SLAM_BUILD_ORBSLAM3}")
+
+if(SLAM_BUILD_TOOLS)
+  find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc imgcodecs videoio highgui calib3d)
+  add_subdirectory(tools)
+endif()
+if(SLAM_BUILD_ORBSLAM3)
+  add_subdirectory(plugins/orbslam3)
+endif()
+
 if(SLAM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

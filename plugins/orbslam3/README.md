@@ -10,6 +10,17 @@ for the list and credits.
 git submodule update --init
 ```
 
+## The plugin
+
+`orbslam3_engine.cpp` adapts ORB-SLAM3 to the SDK's engine interface and is built as
+`libslam_engine_orbslam3.so`. Saved maps are stored as `engine/atlas.osa` (Boost text archive, so it
+does not depend on the CPU architecture) and can only be loaded with the same ORB vocabulary.
+Engine options are listed in [mapping](../../docs/mapping.md#engine-options).
+
+If mapping produced several maps that were never connected, only the largest is exported.
+Pinhole RGB-D images with lens distortion are rectified together with their aligned depth images
+before tracking. Fisheye RGB-D is not supported; fisheye cameras can be used in monocular modes.
+
 ## License
 
 ORB-SLAM3 and the engine plugin are **GPL-3.0** (see `ORB_SLAM3/LICENSE`). Bundled third-party code

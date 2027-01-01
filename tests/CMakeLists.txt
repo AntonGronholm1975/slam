@@ -10,5 +10,16 @@ target_compile_definitions(slam_tests PRIVATE FAKE_ENGINE_PATH="$<TARGET_FILE:sl
 target_compile_options(slam_tests PRIVATE ${SLAM_WARNINGS})
 add_dependencies(slam_tests slam_engine_fake)
 
+add_executable(slam_source_tests test_source.cpp)
+target_include_directories(slam_source_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools)
+target_link_libraries(slam_source_tests PRIVATE GTest::gtest_main)
+target_compile_options(slam_source_tests PRIVATE ${SLAM_WARNINGS})
+
 include(GoogleTest)
 gtest_discover_tests(slam_tests)
+gtest_discover_tests(slam_source_tests)
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME script_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_scripts.py)
+endif()

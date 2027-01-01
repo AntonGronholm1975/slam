@@ -22,3 +22,25 @@ jobs:
         run: cmake -S . -B build -G Ninja && cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  orbslam3:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04, ubuntu-22.04-arm, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev \
+            libopencv-dev libboost-serialization-dev libssl-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DSLAM_BUILD_ORBSLAM3=ON -DSLAM_BUILD_TOOLS=ON
+          cmake --build build -j3
+      - name: Test
+        run: ctest --test-dir build --output-on-failure && build/bin/slam --help

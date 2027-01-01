@@ -2,19 +2,37 @@
 
 A C++ SDK for mapping with SLAM, planning routes and driving small robots, with a replaceable SLAM engine.
 
-The project is under initial development. See the [design](docs/design.md).
+The project is under initial development. Mapping and localization work; floor plans, route
+planning and driving are not implemented yet (see the [design](docs/design.md)). This software is
+**not certified for safety-critical use**.
 
-## Build and test
+## Quick start
 
 Requires CMake 3.23 or later.
 
 ```sh
-sudo apt install cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev
+sudo apt install git cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev \
+  libopencv-dev libboost-serialization-dev libssl-dev
+git clone --recurse-submodules https://github.com/AntonGronholm1975/slam.git
+cd slam
 cmake -S . -B build -G Ninja
-cmake --build build
-ctest --test-dir build --output-on-failure
+cmake --build build -j4
+
+build/bin/slam calibrate --out camera.json --camera 0
+build/bin/slam map --calib camera.json --camera 0 --out maps/home
+build/bin/slam localize --map maps/home --camera 0
 ```
+
+## Documentation
+
+- [Building](docs/building.md)
+- [Camera calibration](docs/calibration.md)
+- [Mapping and localization](docs/mapping.md)
+- [Design](docs/design.md)
+- [Adding an engine](docs/adding-an-engine.md)
+- [ORB-SLAM3 engine](plugins/orbslam3/README.md)
 
 ## License
 
-The SDK is licensed under [Apache-2.0](LICENSE).
+The SDK is licensed under [Apache-2.0](LICENSE). The ORB-SLAM3 engine plugin in
+[plugins/orbslam3](plugins/orbslam3/README.md) is **GPL-3.0**; see its README before distributing it.
