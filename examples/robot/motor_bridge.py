@@ -38,22 +38,30 @@ class LatestCommand:
                 self.ended = True
                 self.changed.notify()
 
-    def take(self):
-        """The next command, or None if there is no recent one."""
+    def take(self, moving):
+        """The next command, or None if the robot must stop."""
         with self.changed:
-            self.changed.wait_for(lambda: self.command or self.ended, timeout=WATCHDOG)
+            left = self.time + WATCHDOG - time.monotonic() if moving else WATCHDOG
+            self.changed.wait_for(lambda: self.command or self.ended, timeout=max(0, left))
             command, self.command = self.command, None
-            return command if time.monotonic() - self.time < WATCHDOG else None
+            if self.ended or time.monotonic() - self.time >= WATCHDOG:
+                return None
+            return command
 
 
 def main():
     latest = LatestCommand()
     threading.Thread(target=latest.read, daemon=True).start()
+    moving = False
     try:
         while not latest.ended:
-            command = latest.take() or {"linear": 0, "angular": 0}
-            turn = command["angular"] * WHEEL_DISTANCE / 2
-            set_wheels(command["linear"] - turn, command["linear"] + turn)
+            command = latest.take(moving)
+            moving = command is not None
+            if moving:
+                turn = command["angular"] * WHEEL_DISTANCE / 2
+                set_wheels(command["linear"] - turn, command["linear"] + turn)
+            else:
+                set_wheels(0, 0)
     finally:
         set_wheels(0, 0)
 

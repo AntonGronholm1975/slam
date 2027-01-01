@@ -22,6 +22,7 @@ gtest_discover_tests(slam_source_tests)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME script_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_scripts.py)
+  add_test(NAME motor_bridge_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_motor_bridge.py)
   if(SLAM_BUILD_TOOLS)
     add_library(slam_test_no_rename MODULE no_rename.cpp)
     add_test(NAME plan_transfer_tests

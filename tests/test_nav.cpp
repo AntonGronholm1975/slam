@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <random>
 #include <thread>
 
@@ -50,13 +51,14 @@ public:
         if (broken) throw std::runtime_error("cable");
         moving = command.linear != 0 || command.angular != 0;
         ++drives;
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay.load()));
     }
     void stop() override {
         moving = false;
         ++stops;
     }
     std::atomic<bool> moving{false}, broken{false};
-    std::atomic<int> drives{0}, stops{0};
+    std::atomic<int> drives{0}, stops{0}, delay{0};
 };
 
 template <typename Condition>
@@ -100,9 +102,11 @@ TEST(Planner, RejectsImpossibleRoutes) {
 }
 
 TEST(Planner, LeavesAWallOnTheSideWhereTheRobotIs) {
-    const auto grid = slam::OccupancyGrid::fromPlan(twoRooms(0.9));
-    const auto route = slam::planRoute(grid, {2.9, 1}, {1, 3});
-    EXPECT_LT(route.at(1).x(), 2.9);
+    const auto grid = slam::OccupancyGrid::fromPlan(twoRooms(0.9), 0.02);
+    const auto route = slam::planRoute(grid, {2.79, 1}, {1, 3});  // fits, but without the margin
+    EXPECT_LT(route.at(1).x(), 2.79);
+    EXPECT_GE(smallestClearance(grid, route), slam::PlannerOptions{}.robotRadius);
+    EXPECT_THROW(slam::planRoute(grid, {2.9, 1}, {1, 3}), slam::Error);  // overlaps the wall
 }
 
 TEST(Follower, SimulatedRobotReachesTheGoalWithoutTouchingWalls) {
@@ -307,4 +311,62 @@ TEST(DriveLoop, StopsInTimeAtALowRate) {
     }));
     ASSERT_TRUE(eventually([&] { return !drive.moving; }));
     EXPECT_LT(slam::toSeconds(slam::DriveLoop::now() - last), options().poseTimeout + 0.15);
+}
+
+TEST(Follower, TurnsInsteadOfDrivingIntoAWallBesideTheRoute) {
+    const slam::FloorPlan plan{250, 100, 0.02, std::vector<std::uint8_t>(25000, 255)};
+    const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(plan, 0.02));
+    const double radius = 0.15;  // the wall is the edge of the plan, y = 0
+    for (double heading : {-0.99, -0.8, -0.6, -0.4, -0.2, 0.9}) {
+        slam::PathFollower follower({{1, 0.22}, {4, 0.22}}, options(), {grid, radius});
+        slam::Pose2d robot{1, 0.22, heading};
+        slam::Timestamp time = 0;
+        for (int i = 0; i < 3000 && follower.state() != slam::FollowState::Arrived; ++i) {
+            time += kTick;
+            const auto command = follower.update(time, robot, time);
+            robot.x += command.linear * std::cos(robot.heading) * 0.05;
+            robot.y += command.linear * std::sin(robot.heading) * 0.05;
+            robot.heading += command.angular * 0.05;
+            ASSERT_GE(robot.y, radius - 1e-3) << heading;
+        }
+        EXPECT_EQ(follower.state(), slam::FollowState::Arrived) << heading;
+    }
+}
+
+TEST(Follower, GivesUpInFrontOfAWall) {
+    const slam::FloorPlan plan{100, 100, 0.02, std::vector<std::uint8_t>(10000, 255)};
+    const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(plan, 0.02));
+    slam::PathFollower follower({{1, 1}, {3, 1}}, options(), {grid, 0.15});  // leads out of the plan
+    slam::Pose2d robot{1, 1, 0};
+    for (slam::Timestamp time = kTick; time < 400 * kTick; time += kTick) {
+        robot.x += follower.update(time, robot, time).linear * 0.05;
+    }
+    EXPECT_EQ(follower.state(), slam::FollowState::OffRoute);
+    EXPECT_LE(robot.x, 2 - 0.15);
+}
+
+TEST(DriveLoop, ReactsToABadPositionAtALowRate) {
+    for (const slam::Pose2d bad : {slam::Pose2d{1, 0, 0}, slam::Pose2d{std::nan(""), 0, 0}}) {
+        FakeDrive drive;
+        slam::DriveLoop loop(drive, options(), 1);
+        loop.follow({{0, 0}, {0, 3}});  // turns at once
+        loop.setPose(slam::Pose2d{0, 0, 0}, slam::DriveLoop::now());
+        ASSERT_TRUE(eventually([&] { return drive.moving.load(); }));
+        const auto start = slam::DriveLoop::now();
+        loop.setPose(bad, start);
+        ASSERT_TRUE(eventually([&] { return !drive.moving; }));
+        EXPECT_LT(slam::toSeconds(slam::DriveLoop::now() - start), 0.2);
+    }
+}
+
+TEST(DriveLoop, StopsWhenThePositionExpiresDuringASlowCommand) {
+    FakeDrive drive;
+    drive.delay = 50;
+    slam::DriveLoop loop(drive, options(), 1);
+    loop.follow({{0, 0}, {0, 3}});
+    const auto now = slam::DriveLoop::now();
+    loop.setPose(slam::Pose2d{0, 0, 0}, now - 470'000'000);
+    ASSERT_TRUE(eventually([&] { return drive.drives > 0; }));
+    ASSERT_TRUE(eventually([&] { return !drive.moving; }));
+    EXPECT_LT(slam::toSeconds(slam::DriveLoop::now() - now), 0.25);
 }

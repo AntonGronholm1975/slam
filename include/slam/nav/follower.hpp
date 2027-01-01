@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -49,10 +50,17 @@ struct FollowerOptions {
     void validate() const;
 };
 
+/// Where the robot may be. With a grid, the follower never drives a curve on which the robot would
+/// touch a wall, as far as the measured position is right.
+struct FreeSpace {
+    std::shared_ptr<const OccupancyGrid> grid;
+    double robotRadius = 0.15;
+};
+
 enum class FollowState {
     Driving,
     Waiting,  ///< stopped until the position is known again
-    OffRoute,  ///< stopped for good; plan a new route
+    OffRoute,  ///< stopped for good, too far away or blocked by a wall; plan a new route
     Arrived,
     Stopped  ///< by stop()
 };
@@ -60,10 +68,10 @@ enum class FollowState {
 const char* toString(FollowState state);
 
 /// Steers along a route (pure pursuit). Drives arcs, and turns on the spot only when facing
-/// another way. Every state but Driving commands zero velocity.
+/// another way or when an arc would touch a wall. Every state but Driving commands zero velocity.
 class PathFollower {
 public:
-    PathFollower(Route route, FollowerOptions options);
+    PathFollower(Route route, FollowerOptions options, FreeSpace space = {});
 
     /// `robot` is the latest known position, measured at `poseTime`. Both times are from the same
     /// clock.
@@ -76,6 +84,7 @@ public:
 private:
     Eigen::Vector2d pointAt(double distance) const;
     Eigen::Vector2d target(const Eigen::Vector2d& position) const;
+    bool arcIsFree(const Pose2d& robot, double curvature, double length) const;
     VelocityCommand halt(FollowState state);
 
     Route route_;
@@ -85,10 +94,12 @@ private:
     double progress_ = 0;
     double speed_ = 0;
     bool turning_ = false;
+    FreeSpace space_;
+    std::optional<Timestamp> blockedSince_;
     std::optional<Timestamp> lastUpdate_;
 };
 
-/// Sends commands to the robot at a steady rate from its own thread, so the robot also stops when
+/// Sends commands to the robot for every new position, and at a steady rate, from its own thread, so the robot also stops when
 /// the camera or the SLAM engine hangs. Stops the robot when destroyed.
 class DriveLoop {
 public:
@@ -99,8 +110,9 @@ public:
 
     static Timestamp now();  ///< steady clock
 
-    void follow(Route route);
-    /// Call for every camera frame; nothing if the position is unknown.
+    void follow(Route route, FreeSpace space = {});
+    /// Call for every camera frame; nothing if the position is unknown. `time` is now() from when
+    /// the image arrived, before it was processed.
     void setPose(const std::optional<Pose2d>& robot, Timestamp time);
     /// When this returns the robot has been told to stop, and no motion command follows until
     /// another route is given. Throws slam::Error if that failed.

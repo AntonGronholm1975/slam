@@ -33,7 +33,8 @@ build/bin/slam navigate --map maps/home --to kitchen --camera 0 --camera-forward
   | examples/robot/motor_bridge.py
 ```
 
-`navigate` finds the robot, plans a route and prints velocities 20 times per second:
+`navigate` finds the robot, plans a route and prints velocities for every new position and at least 20
+times per second:
 
 ```json
 {"angular":0.12,"linear":0.15}
@@ -59,7 +60,8 @@ The exit status is 0 on arrival, 2 if it was ended earlier and 1 after an error.
 | Situation | Behaviour |
 |-----------|-----------|
 | Position unknown, or no camera image for 0.5 s | Stops, continues when the position is known again |
-| More than 0.4 m from the route | Stops, plans a new route, up to 10 in total |
+| More than 0.4 m from the route, or blocked by a wall for a second | Stops, plans a new route, up to 10 in total |
+| Closer to a wall than the robot radius when planning | Stops and ends with an error; move the robot away |
 | Arrived, `stop`, Ctrl-C, or an error | Stops and ends |
 
 The robot does not search for its position: if it stays lost, move it to a place the map knows. Starting
@@ -82,13 +84,18 @@ class MyRobot : public slam::IRobotDrive {
 };
 
 const auto aligned = slam::AlignedPlan::load("maps/home").value();
-const auto grid = slam::OccupancyGrid::fromPlan(aligned.plan);
+const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(aligned.plan));
+const slam::PlannerOptions options;  // the size of the robot
 
 MyRobot robot;
 slam::DriveLoop loop(robot, {});
-loop.follow(slam::planRoute(grid, start, goal));
-// For every camera frame:
-loop.setPose(pose, slam::DriveLoop::now());
+loop.follow(slam::planRoute(*grid, start, goal, options), {grid, options.robotRadius});
+// For every camera frame. Take the time before the slow processing, so that old positions are noticed:
+const auto received = slam::DriveLoop::now();
+const auto result = engine->process(frame);
+std::optional<slam::Pose2d> pose;
+if (result.pose) pose = slam::robotFromCamera(aligned.alignment.toWorld(*result.pose), mount);
+loop.setPose(pose, received);
 ```
 
 `DriveLoop` has its own thread, so it also stops the robot when the camera or the SLAM engine hangs. Link

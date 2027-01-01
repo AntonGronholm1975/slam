@@ -39,9 +39,12 @@ const char* toString(FollowState state) {
     return "unknown";
 }
 
-PathFollower::PathFollower(Route route, FollowerOptions options)
-    : route_(std::move(route)), options_(options) {
+PathFollower::PathFollower(Route route, FollowerOptions options, FreeSpace space)
+    : route_(std::move(route)), options_(options), space_(std::move(space)) {
     options_.validate();
+    if (space_.grid && (!std::isfinite(space_.robotRadius) || !(space_.robotRadius > 0))) {
+        throw Error("follower: invalid robot radius");
+    }
     if (route_.size() < 2) throw Error("follower: a route needs at least two points");
     distance_.push_back(0);
     for (std::size_t i = 0; i < route_.size(); ++i) {
@@ -83,7 +86,28 @@ Eigen::Vector2d PathFollower::target(const Eigen::Vector2d& position) const {
     return (close - position).norm() > 0.02 ? close : pointAt(progress_ + nearest + 0.05);
 }
 
+bool PathFollower::arcIsFree(const Pose2d& robot, double curvature, double length) const {
+    if (!space_.grid) return true;
+    const auto& grid = *space_.grid;
+    // The measured position can be a little too close already; then it must not get worse.
+    const double needed = std::min(space_.robotRadius, grid.clearance({robot.x, robot.y}));
+    const int steps = std::max(1, static_cast<int>(std::ceil(length / (0.5 * grid.cellSize()))));
+    for (int i = 1; i <= steps; ++i) {
+        const double s = length * i / steps;
+        const double turn = curvature * s;
+        // Position after driving s along the arc, in the robot's frame.
+        const double ahead = std::abs(turn) < 1e-6 ? s : std::sin(turn) / curvature;
+        const double left = std::abs(turn) < 1e-6 ? 0.5 * turn * s : (1 - std::cos(turn)) / curvature;
+        const double c = std::cos(robot.heading), n = std::sin(robot.heading);
+        const double clearance =
+            grid.clearance({robot.x + c * ahead - n * left, robot.y + n * ahead + c * left});
+        if (clearance <= 0 || clearance < needed) return false;
+    }
+    return true;
+}
+
 VelocityCommand PathFollower::halt(FollowState state) {
+    if (state != FollowState::Driving) blockedSince_.reset();
     state_ = state;
     speed_ = 0;
     turning_ = false;
@@ -126,12 +150,27 @@ VelocityCommand PathFollower::update(Timestamp now, const std::optional<Pose2d>&
 
     constexpr double kStartTurning = 1.0, kEndTurning = 0.3;  // radians
     turning_ = std::abs(angle) > (turning_ ? kEndTurning : kStartTurning);
+    const double reach = std::max(toTarget.norm(), 0.5 * options_.goalTolerance);
+    const double curvature = 2 * std::sin(angle) / reach;
+    if (!turning_) {
+        const double arc = std::abs(angle) < 1e-6 ? reach : reach * angle / std::sin(angle);
+        if (arcIsFree(*robot, curvature, arc)) {
+            blockedSince_.reset();
+        } else if (constexpr double kAligned = 0.05; std::abs(angle) > kAligned) {
+            turning_ = true;  // straight ahead there is more room
+        } else {
+            // Wait a moment, as it can be an error of the measured position.
+            constexpr double kPatience = 1.0;  // seconds
+            if (!blockedSince_) blockedSince_ = now;
+            if (toSeconds(now - *blockedSince_) > kPatience) return halt(FollowState::OffRoute);
+            return halt(FollowState::Driving);
+        }
+    }
     if (turning_) {
         speed_ = 0;
         return {0, std::copysign(std::min(options_.maxTurnRate, 1.5 * std::abs(angle)), angle)};
     }
 
-    const double curvature = 2 * std::sin(angle) / std::max(toTarget.norm(), 0.5 * options_.goalTolerance);
     double speed = options_.maxSpeed;
     if (std::abs(curvature) * speed > options_.maxTurnRate) {
         speed = options_.maxTurnRate / std::abs(curvature);
@@ -165,8 +204,8 @@ Timestamp DriveLoop::now() {
         .count();
 }
 
-void DriveLoop::follow(Route route) {
-    PathFollower follower(std::move(route), options_);
+void DriveLoop::follow(Route route, FreeSpace space) {
+    PathFollower follower(std::move(route), options_, std::move(space));
     std::lock_guard<std::mutex> lock(mutex_);
     follower_ = std::move(follower);
 }
@@ -175,10 +214,8 @@ void DriveLoop::setPose(const std::optional<Pose2d>& robot, Timestamp time) {
     std::lock_guard<std::mutex> lock(mutex_);
     pose_ = robot;
     poseTime_ = time;
-    if (!robot) {
-        wakeUp_ = true;
-        wake_.notify_all();
-    }
+    wakeUp_ = true;
+    wake_.notify_all();
 }
 
 void DriveLoop::stop() {
@@ -205,10 +242,10 @@ void DriveLoop::run() {
     std::string error;
     try {
         while (true) {
+            FollowState state = FollowState::Waiting;
             {
                 std::lock_guard<std::mutex> driving(driveMutex_);
                 VelocityCommand command;
-                FollowState state = FollowState::Waiting;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (quit_) break;
@@ -223,10 +260,12 @@ void DriveLoop::run() {
             }
             std::unique_lock<std::mutex> lock(mutex_);
             auto wait = period_;
-            // Do not keep moving after the position has become too old.
-            const std::chrono::nanoseconds expiry(
-                poseTime_ + static_cast<std::int64_t>(options_.poseTimeout * 1e9) + 1'000'000 - now());
-            if (pose_ && expiry.count() > 0) wait = std::min(wait, expiry);
+            if (state == FollowState::Driving) {
+                // Do not keep moving after the position has become too old.
+                const std::chrono::nanoseconds expiry(
+                    poseTime_ + static_cast<std::int64_t>(options_.poseTimeout * 1e9) + 1'000'000 - now());
+                wait = std::clamp(expiry, std::chrono::nanoseconds(0), period_);
+            }
             wake_.wait_for(lock, wait, [this] { return quit_ || wakeUp_; });
         }
     } catch (const std::exception& e) {

@@ -344,18 +344,30 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
     engine->start(config);
     std::cerr << "Localizing. Type `stop` or press Ctrl-C to end." << std::endl;
 
-    struct AtEnd {
-        const std::function<void()>& call;
+    /// Makes sure that the call is made before the engine shuts down, also after an error.
+    class AtEnd {
+    public:
+        explicit AtEnd(const std::function<void()>& call) : call_(call) {}
         ~AtEnd() {
+            if (done_) return;
             try {
-                if (call) call();
+                finish();
             } catch (const std::exception& e) {
                 std::cerr << "error: " << e.what() << std::endl;
             }
         }
+        AtEnd(const AtEnd&) = delete;
+        AtEnd& operator=(const AtEnd&) = delete;
+        void finish() {
+            done_ = true;
+            if (call_) call_();
+        }
+
+    private:
+        const std::function<void()>& call_;
+        bool done_ = false;
     };
-    std::optional<AtEnd> atEnd;
-    atEnd.emplace(AtEnd{onEnd});
+    AtEnd atEnd(onEnd);
     Captured captured;
     FrameCounts counts;
     bool stop = false;
@@ -370,7 +382,7 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
         const int key = preview.show(captured.image, stateName(result.state));
         if (key == 'q' || key == 27) stop = true;
     }
-    atEnd.reset();
+    atEnd.finish();
     engine->stop();
     return counts;
 }

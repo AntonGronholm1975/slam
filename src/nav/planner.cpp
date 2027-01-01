@@ -150,11 +150,14 @@ public:
         return cells;
     }
 
-    /// The position can be slightly too close to a wall, because it is measured. Finds the nearest
-    /// cell where the robot fits, without passing through a wall.
+    /// The start may lack the margin, because the robot does not follow routes exactly, but the robot
+    /// must fit. Finds the nearest cell with the margin that can be reached without touching a wall.
     Eigen::Vector2i nearestFree(const Eigen::Vector2d& position) const {
         const auto cell = grid_.cellAt(position);
         if (isFree(cell.x(), cell.y())) return cell;
+        if (!fits(cell.x(), cell.y())) {
+            throw Error("plan: the robot is too close to a wall to start; move it away");
+        }
         const int reach = static_cast<int>(std::ceil((required() + 0.2) / grid_.cellSize()));
         std::optional<Eigen::Vector2i> found;
         double nearest = std::numeric_limits<double>::infinity();
@@ -162,20 +165,22 @@ public:
             for (int x = cell.x() - reach; x <= cell.x() + reach; ++x) {
                 const double distance = std::hypot(x - cell.x(), y - cell.y());
                 if (distance >= nearest || distance > reach || !isFree(x, y)) continue;
-                if (crossesWall(position, grid_.center(x, y))) continue;
+                if (!fitsAlong(position, grid_.center(x, y))) continue;
                 found = Eigen::Vector2i(x, y);
                 nearest = distance;
             }
         }
-        if (!found) throw Error("plan: the start is inside a wall or too close to one");
+        if (!found) throw Error("plan: there is no way out from the start");
         return *found;
     }
 
 private:
     double required() const { return options_.robotRadius + options_.margin; }
 
-    bool crossesWall(const Eigen::Vector2d& a, const Eigen::Vector2d& b) const {
-        return !visitCells(grid_, a, b, [&](int x, int y, double) { return !grid_.isWall(x, y); });
+    bool fits(int x, int y) const { return grid_.cellClearance(x, y) >= options_.robotRadius; }
+
+    bool fitsAlong(const Eigen::Vector2d& a, const Eigen::Vector2d& b) const {
+        return visitCells(grid_, a, b, [&](int x, int y, double) { return fits(x, y); });
     }
 
     const OccupancyGrid& grid_;

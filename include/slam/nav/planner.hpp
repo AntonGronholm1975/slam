@@ -48,7 +48,8 @@ struct PlannerOptions {
 };
 
 /// Finds a route in the world frame from `start` to `goal`. Walls on the floor plan are the only
-/// obstacles it knows. Throws slam::Error if there is no route.
+/// obstacles it knows. Throws slam::Error if there is no route or if the robot does not fit at the
+/// start or the goal.
 Route planRoute(const OccupancyGrid& grid, const Eigen::Vector2d& start, const Eigen::Vector2d& goal,
                 const PlannerOptions& options = {});
 

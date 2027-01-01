@@ -11,6 +11,7 @@
 #include <cmath>
 #include <csignal>
 #include <iostream>
+#include <memory>
 
 namespace slam::cli {
 namespace {
@@ -134,7 +135,7 @@ int navigate(const Args& args, std::ostream& out) {
     const auto bundle = MapBundle::load(dir);
     const auto aligned = requirePlan(dir);
     const auto planner = plannerOptions(args);
-    const auto grid = makeGrid(args, aligned.plan);
+    const auto grid = std::make_shared<const OccupancyGrid>(makeGrid(args, aligned.plan));
     const auto goal = parsePlace(args.require("to"), bundle, aligned);
 
     FollowerOptions follower;
@@ -166,10 +167,10 @@ int navigate(const Args& args, std::ostream& out) {
         const auto state = loop.state();
         if (robot && (routes == 0 || state == FollowState::OffRoute)) {
             if (routes == kMaxRoutes) throw Error("left the route too often; giving up");
-            auto route = planRoute(grid, {robot->x, robot->y}, goal, planner);
+            auto route = planRoute(*grid, {robot->x, robot->y}, goal, planner);
             std::cerr << (routes ? "left the route, new one: " : "route: ") << toJson(route).dump()
                       << std::endl;
-            loop.follow(std::move(route));
+            loop.follow(std::move(route), {grid, planner.robotRadius});
             ++routes;
         } else if (state != shown) {
             std::cerr << toString(state) << std::endl;
