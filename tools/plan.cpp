@@ -5,10 +5,14 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <iostream>
 #include <sstream>
@@ -61,12 +65,9 @@ FloorPlan readPlan(const std::string& file, double resolution) {
                     cv::saturate_cast<std::uint8_t>(255 + (luma - 255) * p[3] / 255);
             }
         }
-    } else if (image.channels() == 3) {
-        cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
-    } else if (image.channels() == 1) {
-        gray = image;
     } else {
-        throw Error("unsupported floor plan image");
+        gray = cv::imread(file, cv::IMREAD_GRAYSCALE);  // turns photos upright, as image editors do
+        if (gray.empty()) throw Error("cannot read image " + file);
     }
     FloorPlan plan{gray.cols, gray.rows, resolution, {}};
     for (int y = 0; y < gray.rows; ++y) {
@@ -120,27 +121,58 @@ void printErrors(const Alignment& alignment, const std::vector<Mark>& marks) {
     }
 }
 
-void run(std::vector<std::string> command) {
+/// Runs a program and returns what it printed.
+std::string run(std::vector<std::string> command) {
     std::vector<char*> argv;
     for (auto& word : command) argv.push_back(word.data());
     argv.push_back(nullptr);
+    int ends[2];
+    if (pipe(ends) != 0) throw Error("cannot start " + command[0]);
     const pid_t child = fork();
-    if (child < 0) throw Error("cannot start " + command[0]);
     if (child == 0) {
+        dup2(ends[1], STDOUT_FILENO);
+        close(ends[0]);
+        close(ends[1]);
         execvp(argv[0], argv.data());
         _exit(127);
     }
+    close(ends[1]);
+    std::string output;
+    if (child > 0) {
+        char data[4096];
+        for (;;) {
+            const auto count = read(ends[0], data, sizeof(data));
+            if (count > 0) output.append(data, static_cast<std::size_t>(count));
+            else if (count == 0 || errno != EINTR) break;
+        }
+    }
+    close(ends[0]);
+    if (child < 0) throw Error("cannot start " + command[0]);
     int status = 0;
     while (waitpid(child, &status, 0) < 0) {
         if (errno != EINTR) throw Error("lost track of " + command[0]);
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) throw Error(command[0] + " failed");
+    return output;
 }
 
-/// Removes the path when a command fails half way.
+/// The path without a trailing slash, which must not exist yet.
+fs::path newPath(const std::string& text) {
+    fs::path path = fs::absolute(text).lexically_normal();
+    if (!path.has_filename()) path = path.parent_path();
+    if (fs::exists(fs::symlink_status(path))) throw Error(path.string() + " exists already");
+    return path;
+}
+
+/// A new private directory next to the final path, removed at the end.
 class Staging {
 public:
-    explicit Staging(fs::path path) : path_(std::move(path)) { fs::remove_all(path_); }
+    explicit Staging(const fs::path& target) {
+        fs::create_directories(target.parent_path());
+        auto pattern = (target.parent_path() / ".slam-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw Error("cannot write to " + target.parent_path().string());
+        path_ = pattern;
+    }
     ~Staging() {
         std::error_code ec;
         fs::remove_all(path_, ec);
@@ -152,6 +184,15 @@ public:
 private:
     fs::path path_;
 };
+
+/// Moves a finished result into place, never replacing anything.
+void publish(const fs::path& from, const fs::path& to) {
+    if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) return;
+    if (errno == EEXIST) throw Error(to.string() + " exists already");
+    // Not every file system has that operation.
+    if (fs::exists(fs::symlink_status(to))) throw Error(to.string() + " exists already");
+    fs::rename(from, to);
+}
 
 }  // namespace
 
@@ -192,61 +233,64 @@ int align(const Args& args) {
 }
 
 void carryAlignment(const fs::path& from, const fs::path& to) {
-    auto aligned = AlignedPlan::load(from);
-    if (!aligned) return;
-    const auto bundle = MapBundle::load(to);
     try {
+        auto aligned = AlignedPlan::load(from);
+        if (!aligned) return;
+        const auto bundle = MapBundle::load(to);
         aligned->alignment = alignToPlan(bundle.map, bundle.marks, aligned->alignment.points,
                                          bundle.metricScale);
-    } catch (const Error& e) {
+        aligned->save(to);
+        std::cerr << "floor plan carried over" << std::endl;
+        printErrors(aligned->alignment, bundle.marks);
+    } catch (const std::exception& e) {
         std::cerr << "warning: the floor plan was not carried over, run `slam align` again: "
                   << e.what() << std::endl;
-        return;
     }
-    aligned->save(to);
-    std::cerr << "floor plan carried over" << std::endl;
-    printErrors(aligned->alignment, bundle.marks);
 }
 
 int exportMap(const Args& args) {
     const fs::path dir = args.require("map");
-    const fs::path out = args.require("out");
+    const fs::path out = newPath(args.require("out"));
     args.rejectUnknown();
     MapBundle::load(dir);
-    if (fs::exists(out)) throw Error(out.string() + " exists already");
 
-    const Staging staging(out.string() + ".partial");
-    run({"tar", "--create", "--gzip", "--file", fs::absolute(staging.path()).string(),
-         "--owner=0", "--group=0", "--numeric-owner", "--directory", fs::absolute(dir).string(),
-         "."});
-    fs::rename(staging.path(), out);
+    const Staging staging(out);
+    const auto archive = staging.path() / "map.tar.gz";
+    run({"tar", "--create", "--gzip", "--file", archive.string(), "--owner=0", "--group=0",
+         "--numeric-owner", "--directory", fs::absolute(dir).string(), "."});
+    publish(archive, out);
     std::cerr << "exported to " << out.string() << std::endl;
     return 0;
 }
 
 int importMap(const Args& args) {
     const fs::path in = args.require("in");
-    const fs::path out = args.require("out");
+    const fs::path out = newPath(args.require("out"));
     args.rejectUnknown();
     if (!fs::is_regular_file(in)) throw Error("cannot read " + in.string());
-    if (fs::exists(out)) throw Error(out.string() + " exists already");
+    const auto archive = fs::absolute(in).string();
 
-    const Staging staging(out.string() + ".partial");
-    fs::create_directories(staging.path());
-    run({"tar", "--extract", "--gzip", "--file", fs::absolute(in).string(), "--no-same-owner",
-         "--no-same-permissions", "--directory", fs::absolute(staging.path()).string()});
-    for (const auto& entry : fs::recursive_directory_iterator(staging.path())) {
-        const auto type = entry.symlink_status().type();
-        if (type != fs::file_type::regular && type != fs::file_type::directory) {
+    std::istringstream members(run({"tar", "--list", "--verbose", "--gzip", "--file", archive}));
+    for (std::string member; std::getline(members, member);) {
+        if (member.empty() || (member[0] != '-' && member[0] != 'd')) {
             throw Error("the archive contains links or special files; refusing it");
         }
     }
-    const auto bundle = MapBundle::load(staging.path());
-    AlignedPlan::load(staging.path());
-    if (!fs::is_directory(MapBundle::engineDir(staging.path()))) {
-        throw Error("the archive has no engine data");
+    const Staging staging(out);
+    const auto map = staging.path() / "map";
+    fs::create_directory(map);
+    run({"tar", "--extract", "--gzip", "--file", archive, "--no-same-owner",
+         "--no-same-permissions", "--directory", map.string()});
+    const auto bundle = MapBundle::load(map);
+    AlignedPlan::load(map);
+    bool hasEngineData = false;
+    if (fs::is_directory(MapBundle::engineDir(map))) {
+        for (const auto& file : fs::directory_iterator(MapBundle::engineDir(map))) {
+            hasEngineData = hasEngineData || (file.is_regular_file() && file.file_size() > 0);
+        }
     }
-    fs::rename(staging.path(), out);
+    if (!hasEngineData) throw Error("the archive has no engine data");
+    publish(map, out);
     std::cerr << "imported a map of the " << bundle.engine << " engine with "
               << bundle.map.keyframes.size() << " keyframes to " << out.string() << std::endl;
     return 0;

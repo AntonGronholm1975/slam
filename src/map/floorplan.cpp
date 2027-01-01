@@ -4,6 +4,9 @@
 
 #include <Eigen/Eigenvalues>
 
+#include <fcntl.h>
+#include <stdio.h>
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -42,9 +45,11 @@ Eigen::Vector3d estimateUp(const MapSnapshot& map) {
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(covariance);
     const double thickness = std::sqrt(std::max(0.0, solver.eigenvalues()(0)));
     const double breadth = std::sqrt(std::max(0.0, solver.eigenvalues()(1)));
+    const double length = std::sqrt(std::max(0.0, solver.eigenvalues()(2)));
     Eigen::Vector3d normal = solver.eigenvectors().col(0);
     if (normal.dot(up) < 0) normal = -normal;
-    const bool flat = breadth > 0 && thickness < 0.1 * breadth;
+    // An almost straight route says nothing about the slope to its sides.
+    const bool flat = breadth > 0.1 * length && thickness < 0.1 * breadth;
     constexpr double kCosMaxTilt = 0.85;  // about 30 degrees
     return flat && normal.dot(up) > kCosMaxTilt ? normal : up;
 }
@@ -101,6 +106,14 @@ Eigen::Vector2d FloorPlan::worldFromPixel(const Eigen::Vector2d& pixel) const {
 
 Eigen::Vector2d FloorPlan::pixelFromWorld(const Eigen::Vector2d& world) const {
     return {world.x() / resolution - 0.5, height - world.y() / resolution - 0.5};
+}
+
+void Alignment::validate() const {
+    if (!std::isfinite(scale) || !(scale > 0)) throw Error("alignment: invalid scale");
+    if (!translation.allFinite()) throw Error("alignment: invalid position");
+    if (!rotation.allFinite() || !rotation.isUnitary(1e-6) || rotation.determinant() < 0) {
+        throw Error("alignment: invalid rotation");
+    }
 }
 
 Eigen::Vector3d Alignment::toWorld(const Eigen::Vector3d& mapPoint) const {
@@ -179,6 +192,7 @@ std::vector<double> alignmentErrors(const Alignment& alignment, const std::vecto
 
 void AlignedPlan::save(const fs::path& mapDir) const {
     plan.validate();
+    alignment.validate();
     if (!fs::exists(mapDir / "manifest.json")) throw Error(mapDir.string() + " is not a map");
 
     json points = json::array();
@@ -204,8 +218,26 @@ void AlignedPlan::save(const fs::path& mapDir) const {
     out << description.dump(2) << '\n';
     out.close();
     if (!out) throw Error("cannot write " + (staging / "floorplan.json").string());
-    fs::remove_all(mapDir / "floorplan");
-    fs::rename(staging, mapDir / "floorplan");
+    const auto target = mapDir / "floorplan";
+    if (!fs::exists(target)) {
+        fs::rename(staging, target);
+        return;
+    }
+    // Swap, so that there is a complete plan at every moment.
+    if (renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_EXCHANGE) != 0) {
+        const auto previous = mapDir / "floorplan.old";  // file system without that operation
+        fs::remove_all(previous);
+        fs::rename(target, previous);
+        std::error_code failed;
+        fs::rename(staging, target, failed);
+        if (failed) {
+            fs::rename(previous, target);
+            throw Error("cannot replace " + target.string() + ": " + failed.message());
+        }
+        fs::remove_all(previous);
+        return;
+    }
+    fs::remove_all(staging);
 }
 
 std::optional<AlignedPlan> AlignedPlan::load(const fs::path& mapDir) {
@@ -227,10 +259,12 @@ std::optional<AlignedPlan> AlignedPlan::load(const fs::path& mapDir) {
         const auto& t = transform.at("position");
         auto& alignment = result.alignment;
         alignment.scale = transform.at("scale").get<double>();
-        alignment.rotation = Eigen::Quaterniond(q.at(3).get<double>(), q.at(0).get<double>(),
-                                                q.at(1).get<double>(), q.at(2).get<double>())
-                                 .normalized()
-                                 .toRotationMatrix();
+        const Eigen::Quaterniond rotation(q.at(3).get<double>(), q.at(0).get<double>(),
+                                          q.at(1).get<double>(), q.at(2).get<double>());
+        if (!(std::abs(rotation.norm() - 1) < 1e-3)) {
+            throw Error("invalid rotation in " + dir.string());
+        }
+        alignment.rotation = rotation.normalized().toRotationMatrix();
         alignment.translation =
             Eigen::Vector3d(t.at(0).get<double>(), t.at(1).get<double>(), t.at(2).get<double>());
         for (const auto& point : j.at("points")) {
@@ -238,10 +272,7 @@ std::optional<AlignedPlan> AlignedPlan::load(const fs::path& mapDir) {
             alignment.points.push_back({point.at("name").get<std::string>(),
                                         {p.at(0).get<double>(), p.at(1).get<double>()}});
         }
-        if (!std::isfinite(alignment.scale) || !(alignment.scale > 0) ||
-            !alignment.rotation.allFinite() || !alignment.translation.allFinite()) {
-            throw Error("invalid alignment in " + dir.string());
-        }
+        alignment.validate();
     } catch (const json::exception& e) {
         throw Error("invalid floor plan in " + dir.string() + ": " + e.what());
     }

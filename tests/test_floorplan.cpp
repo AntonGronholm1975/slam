@@ -134,3 +134,36 @@ TEST(AlignedPlan, RoundTripAndReplace) {
     fs::resize_file(dir / "floorplan/plan.pgm", 12);
     EXPECT_THROW(slam::AlignedPlan::load(dir), slam::Error);
 }
+
+TEST(Align, IgnoresTheSlopeOfAnAlmostStraightRoute) {
+    slam::MapSnapshot map;
+    for (int i = 0; i < 50; ++i) {
+        slam::Pose pose = slam::Pose::Identity();  // level: y points down
+        const double wobble = 0.001 * std::sin(i);
+        pose.translation() = Eigen::Vector3d(wobble, 0.5 * wobble, 0.1 * i);
+        map.keyframes.push_back({static_cast<std::uint64_t>(i), i, pose});
+    }
+    const auto alignment = slam::alignToPlan(map, {{"a", {0, 0, 0}}, {"b", {0, 0, 4}}},
+                                             {{"a", {1, 1}}, {"b", {1, 5}}}, false);
+    EXPECT_TRUE(alignment.rotation.row(2).transpose().isApprox(Eigen::Vector3d(0, -1, 0), 1e-9));
+}
+
+TEST(AlignedPlan, InvalidAlignmentKeepsTheOldPlan) {
+    const auto dir = fs::temp_directory_path() / "slam_test_invalid_alignment";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "manifest.json") << "{}";
+    slam::AlignedPlan aligned{smallPlan(), {}};
+    aligned.alignment.scale = 3;
+    aligned.save(dir);
+    aligned.alignment.scale = 0;
+    EXPECT_THROW(aligned.save(dir), slam::Error);
+    EXPECT_EQ(slam::AlignedPlan::load(dir)->alignment.scale, 3);
+
+    std::ifstream in(dir / "floorplan/floorplan.json");
+    std::string text((std::istreambuf_iterator<char>(in)), {});
+    const auto at = text.find("1.0", text.find("orientation_xyzw"));
+    ASSERT_NE(at, std::string::npos);
+    std::ofstream(dir / "floorplan/floorplan.json") << text.replace(at, 3, "0.0");
+    EXPECT_THROW(slam::AlignedPlan::load(dir), slam::Error);
+}

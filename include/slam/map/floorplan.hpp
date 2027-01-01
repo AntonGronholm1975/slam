@@ -47,6 +47,8 @@ struct Alignment {
     Eigen::Vector3d translation = Eigen::Vector3d::Zero();
     std::vector<PlanPoint> points;  ///< what it was computed from
 
+    /// Throws slam::Error if this is not a similarity transform.
+    void validate() const;
     Eigen::Vector3d toWorld(const Eigen::Vector3d& mapPoint) const;
     /// Position and viewing direction of a camera, seen from above.
     Pose2d toWorld(const Pose& cameraPose) const;
