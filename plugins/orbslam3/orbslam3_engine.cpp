@@ -8,6 +8,7 @@
 #include <System.h>
 #include <Tracking.h>
 
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <dlfcn.h>
@@ -19,6 +20,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 
 namespace {
@@ -100,7 +102,7 @@ std::string quoted(const std::string& text) {
 }
 
 /// ORB-SLAM3 reads its configuration from a file; this writes one from the engine config.
-std::string settingsYaml(const slam::EngineConfig& config) {
+std::string settingsYaml(const slam::EngineConfig& config, bool rectifyRgbd) {
     const auto& camera = config.camera;
     const bool fisheye = camera.type == slam::CameraModel::Type::Fisheye;
     std::ostringstream out;
@@ -111,11 +113,13 @@ std::string settingsYaml(const slam::EngineConfig& config) {
         << "Camera.type: " << (fisheye ? "\"KannalaBrandt8\"" : "\"PinHole\"") << "\n"
         << "Camera1.fx: " << camera.fx << "\nCamera1.fy: " << camera.fy << "\n"
         << "Camera1.cx: " << camera.cx << "\nCamera1.cy: " << camera.cy << "\n";
-    const std::vector<const char*> names =
-        fisheye ? std::vector<const char*>{"k1", "k2", "k3", "k4"}
-                : std::vector<const char*>{"k1", "k2", "p1", "p2", "k3"};
-    for (std::size_t i = 0; i < camera.distortion.size() && i < names.size(); ++i) {
-        out << "Camera1." << names[i] << ": " << camera.distortion[i] << "\n";
+    if (!rectifyRgbd) {
+        const std::vector<const char*> names =
+            fisheye ? std::vector<const char*>{"k1", "k2", "k3", "k4"}
+                    : std::vector<const char*>{"k1", "k2", "p1", "p2", "k3"};
+        for (std::size_t i = 0; i < camera.distortion.size() && i < names.size(); ++i) {
+            out << "Camera1." << names[i] << ": " << camera.distortion[i] << "\n";
+        }
     }
     out << "Camera.width: " << camera.width << "\nCamera.height: " << camera.height << "\n"
         << "Camera.fps: " << std::max(1, static_cast<int>(camera.fps + 0.5)) << "\n"
@@ -194,8 +198,12 @@ public:
     }
 
     void start(const slam::EngineConfig& config) override {
+        std::lock_guard<std::mutex> apiLock(apiMutex_);
         if (system_) throw Error("orbslam3: already started");
         config.camera.validate();
+        if (isRgbd(config.mode) && config.camera.type == slam::CameraModel::Type::Fisheye) {
+            throw Error("orbslam3: fisheye RGB-D is not supported");
+        }
         if (isInertial(config.mode) && !config.imu) {
             throw Error("orbslam3: inertial modes need an IMU model");
         }
@@ -206,7 +214,21 @@ public:
             throw Error("orbslam3: no atlas.osa in " + config.loadMapDir.string());
         }
         const auto vocabulary = findVocabulary(config);
-        const TemporaryFile settings(settingsYaml(config));
+        rectifyRgbd_ = isRgbd(config.mode) &&
+                       std::any_of(config.camera.distortion.begin(), config.camera.distortion.end(),
+                                   [](double coefficient) { return coefficient != 0.0; });
+        if (rectifyRgbd_) {
+            const auto& camera = config.camera;
+            const cv::Mat intrinsics =
+                (cv::Mat_<double>(3, 3) << camera.fx, 0.0, camera.cx, 0.0, camera.fy, camera.cy,
+                 0.0, 0.0, 1.0);
+            const cv::Mat distortion(static_cast<int>(camera.distortion.size()), 1, CV_64F,
+                                     const_cast<double*>(camera.distortion.data()));
+            cv::initUndistortRectifyMap(intrinsics, distortion, cv::Mat(), intrinsics,
+                                        cv::Size(camera.width, camera.height), CV_16SC2,
+                                        rgbdMap1_, rgbdMap2_);
+        }
+        const TemporaryFile settings(settingsYaml(config, rectifyRgbd_));
 
         config_ = config;
         finished_ = false;
@@ -220,6 +242,7 @@ public:
     }
 
     slam::TrackingResult process(const slam::Frame& frame) override {
+        std::lock_guard<std::mutex> apiLock(apiMutex_);
         if (!system_ || finished_) throw Error("orbslam3: not running");
         if (lastTime_ && frame.time <= *lastTime_) {
             throw Error("orbslam3: frame times must increase");
@@ -246,7 +269,14 @@ public:
             }
             const cv::Mat depth(d.height, d.width, CV_16UC1, const_cast<std::uint8_t*>(d.data),
                                 d.stride);
-            cameraFromMap = system_->TrackRGBD(gray, depth.clone(), time, imu);
+            if (rectifyRgbd_) {
+                cv::Mat rectifiedGray, rectifiedDepth;
+                cv::remap(gray, rectifiedGray, rgbdMap1_, rgbdMap2_, cv::INTER_LINEAR);
+                cv::remap(depth, rectifiedDepth, rgbdMap1_, rgbdMap2_, cv::INTER_NEAREST);
+                cameraFromMap = system_->TrackRGBD(rectifiedGray, rectifiedDepth, time, imu);
+            } else {
+                cameraFromMap = system_->TrackRGBD(gray, depth.clone(), time, imu);
+            }
         } else {
             cameraFromMap = system_->TrackMonocular(gray, time, imu);
         }
@@ -271,20 +301,68 @@ public:
     }
 
     slam::MapSnapshot snapshot() override {
+        std::lock_guard<std::mutex> apiLock(apiMutex_);
+        return snapshotLocked();
+    }
+
+    void saveMap(const fs::path& dir) override {
+        std::lock_guard<std::mutex> apiLock(apiMutex_);
+        if (!system_) throw Error("orbslam3: not running");
+        system_->Shutdown();
+        finished_ = true;
+        if (snapshotLocked().keyframes.empty()) throw Error("orbslam3: nothing has been mapped");
+        const auto file = fs::absolute(dir) / "atlas";
+        fs::remove(file.string() + ".osa");
+        system_->SaveAtlasFile(file.string());
+        if (!fs::is_regular_file(file.string() + ".osa")) {
+            throw Error("orbslam3: could not write the map to " + dir.string());
+        }
+        std::size_t maps = 0;
+        for (auto* map : system_->GetAtlas()->GetAllMaps()) maps += map->KeyFramesInMap() > 0;
+        if (maps > 1) {
+            std::cerr << "orbslam3: " << maps << " unconnected maps; only the largest is exported. "
+                      << "Revisit known places so they can be merged." << std::endl;
+        }
+    }
+
+    void stop() override {
+        std::lock_guard<std::mutex> apiLock(apiMutex_);
+        system_.reset();
+    }
+
+private:
+    slam::MapSnapshot snapshotLocked() {
         if (!system_) throw Error("orbslam3: not running");
         auto* atlas = system_->GetAtlas();
         ORB_SLAM3::Map* map = nullptr;
         if (finished_) {
             // The engine can hold several unconnected maps; report the largest.
+            std::size_t largestMapSize = 0;
             for (auto* candidate : atlas->GetAllMaps()) {
-                if (!map || candidate->KeyFramesInMap() > map->KeyFramesInMap()) map = candidate;
+                std::lock_guard<std::mutex> lock(candidate->mMutexMapUpdate);
+                const auto size = candidate->KeyFramesInMap();
+                if (!candidate->IsBad() && (!map || size > largestMapSize)) {
+                    map = candidate;
+                    largestMapSize = size;
+                }
             }
         } else {
-            map = atlas->GetCurrentMap();
+            for (;;) {
+                // GetCurrentMap holds the atlas mutex; a merge may replace and mark this map bad
+                // between selection and lock acquisition, so validate while holding the map lock.
+                map = atlas->GetCurrentMap();
+                std::unique_lock<std::mutex> lock(map->mMutexMapUpdate);
+                if (map->IsBad()) continue;
+                return snapshotOf(map);
+            }
         }
 
+        if (!map) return {};
+        std::lock_guard<std::mutex> lock(map->mMutexMapUpdate);
+        return map->IsBad() ? slam::MapSnapshot{} : snapshotOf(map);
+    }
+    slam::MapSnapshot snapshotOf(ORB_SLAM3::Map* map) const {
         slam::MapSnapshot result;
-        if (!map) return result;
         auto keyframes = map->GetAllKeyFrames();
         std::sort(keyframes.begin(), keyframes.end(), ORB_SLAM3::KeyFrame::lId);
         for (auto* kf : keyframes) {
@@ -300,27 +378,6 @@ public:
         return result;
     }
 
-    void saveMap(const fs::path& dir) override {
-        if (!system_) throw Error("orbslam3: not running");
-        if (snapshot().keyframes.empty()) throw Error("orbslam3: nothing has been mapped");
-        finished_ = true;
-        const auto file = fs::absolute(dir) / "atlas";
-        fs::remove(file.string() + ".osa");
-        system_->SaveAtlasFile(file.string());
-        if (!fs::is_regular_file(file.string() + ".osa")) {
-            throw Error("orbslam3: could not write the map to " + dir.string());
-        }
-        std::size_t maps = 0;
-        for (auto* map : system_->GetAtlas()->GetAllMaps()) maps += map->KeyFramesInMap() > 0;
-        if (maps > 1) {
-            std::cerr << "orbslam3: " << maps << " unconnected maps; only the largest is exported. "
-                      << "Revisit known places so they can be merged." << std::endl;
-        }
-    }
-
-    void stop() override { system_.reset(); }
-
-private:
     cv::Mat toGray(const slam::ImageView& image) const {
         if (image.empty() || image.width != config_.camera.width ||
             image.height != config_.camera.height) {
@@ -343,8 +400,12 @@ private:
     }
 
     slam::EngineConfig config_;
+    // Reset clears/replaces the Atlas outside the per-map update lock.
+    std::mutex apiMutex_;
     std::unique_ptr<ORB_SLAM3::System> system_;
     std::optional<slam::Timestamp> lastTime_;
+    cv::Mat rgbdMap1_, rgbdMap2_;
+    bool rectifyRgbd_ = false;
     bool finished_ = false;
 };
 

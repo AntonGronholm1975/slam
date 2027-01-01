@@ -1,4 +1,5 @@
 #include "source.hpp"
+#include "video_timestamp.hpp"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/videoio.hpp>
@@ -51,19 +52,21 @@ public:
     VideoSource(const std::string& file, double fps) : capture_(file) {
         if (!capture_.isOpened()) throw Error("cannot open video " + file);
         const double rate = capture_.get(cv::CAP_PROP_FPS);
-        fps_ = rate > 0 ? rate : (fps > 0 ? fps : 30.0);
+        const double nominalFps = std::isfinite(rate) && rate > 0
+                                      ? rate
+                                      : (std::isfinite(fps) && fps > 0 ? fps : 30.0);
+        timestamps_ = detail::VideoTimestampGenerator(nominalFps);
     }
 
     bool next(Captured& frame) override {
         if (!capture_.read(frame.image) || frame.image.empty()) return false;
-        frame.time = static_cast<Timestamp>(std::llround(++index_ * 1e9 / fps_));
+        frame.time = timestamps_.next(capture_.get(cv::CAP_PROP_POS_MSEC));
         return true;
     }
 
 private:
     cv::VideoCapture capture_;
-    double fps_ = 30;
-    std::int64_t index_ = 0;
+    detail::VideoTimestampGenerator timestamps_{30};
 };
 
 struct Entry {

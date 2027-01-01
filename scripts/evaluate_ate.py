@@ -33,6 +33,9 @@ def main():
     parser.add_argument("--max-rmse", type=float, help="fail above this error (metres)")
     args = parser.parse_args()
 
+    if args.max_rmse is not None and not np.isfinite(args.max_rmse):
+        parser.error("--max-rmse must be finite")
+
     with open(f"{args.map}/keyframes.json") as file:
         keyframes = json.load(file)
     truth = np.loadtxt(args.groundtruth)
@@ -47,8 +50,11 @@ def main():
         sys.exit("fewer than 3 keyframes match the ground truth")
 
     estimated, expected = np.array(estimated), np.array(expected)
-    aligned, scale = align(estimated, expected, not args.fixed_scale)
-    rmse = float(np.sqrt(((aligned - expected) ** 2).sum(1).mean()))
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        aligned, scale = align(estimated, expected, not args.fixed_scale)
+        rmse = float(np.sqrt(((aligned - expected) ** 2).sum(1).mean()))
+    if not np.isfinite(rmse):
+        sys.exit("non-finite RMSE; check trajectory data and alignment")
     print(f"keyframes={len(estimated)} scale={scale:.4f} rmse_m={rmse:.4f}")
     if args.max_rmse is not None and rmse > args.max_rmse:
         sys.exit(f"error above {args.max_rmse} m")

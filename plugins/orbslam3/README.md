@@ -18,6 +18,8 @@ does not depend on the CPU architecture) and can only be loaded with the same OR
 Engine options are listed in [mapping](../../docs/mapping.md#engine-options).
 
 If mapping produced several maps that were never connected, only the largest is exported.
+Pinhole RGB-D images with lens distortion are rectified together with their aligned depth images
+before tracking. Fisheye RGB-D is not supported; fisheye cameras can be used in monocular modes.
 
 ## License
 
