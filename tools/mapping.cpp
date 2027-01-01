@@ -43,14 +43,23 @@ Frame toFrame(const Captured& captured) {
 class Pacer {
 public:
     explicit Pacer(bool enabled) : enabled_(enabled) {}
-    void wait(Timestamp time) {
-        if (!enabled_) return;
+    template <typename PollInput>
+    bool wait(Timestamp time, PollInput&& pollInput) {
+        if (!enabled_) return !interrupted();
         if (!started_) {
             start_ = std::chrono::steady_clock::now();
             first_ = time;
             started_ = true;
         }
-        std::this_thread::sleep_until(start_ + std::chrono::nanoseconds(time - first_));
+        const auto deadline = start_ + std::chrono::nanoseconds(time - first_);
+        while (true) {
+            if (interrupted()) return false;
+            if (pollInput()) return false;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) return true;
+            std::this_thread::sleep_until(
+                std::min(deadline, now + std::chrono::milliseconds(10)));
+        }
     }
 
 private:
@@ -89,18 +98,39 @@ struct NamedMark {
     MarkRecorder recorder;
 };
 
-void addMark(std::vector<NamedMark>& marks, const std::string& name, const Pose& pose,
+struct LateTimedMark {
+    std::string name;
+    double placedAt;
+    double lateBy;
+};
+
+bool addMark(std::vector<NamedMark>& marks, const std::string& name, const Pose& pose,
              const MapSnapshot& snapshot) {
     for (const auto& mark : marks) {
         if (mark.name == name) {
             std::cerr << "a mark named '" << name << "' exists already" << std::endl;
-            return;
+            return false;
         }
     }
     NamedMark mark{name, {}};
     mark.recorder.add(name, pose, snapshot);
     marks.push_back(std::move(mark));
     std::cerr << "marked '" << name << "'" << std::endl;
+    return true;
+}
+
+bool pollMappingCommands(CommandInput& input, bool& stop, std::vector<std::string>& names) {
+    for (const auto& line : input.poll()) {
+        if (line == "stop" || line == "q") stop = true;
+        else if (line.rfind("mark ", 0) == 0) names.push_back(line.substr(5));
+        else if (!line.empty()) std::cerr << "commands: mark <name>, stop" << std::endl;
+    }
+    return stop;
+}
+
+bool pollLocalizeCommands(CommandInput& input, bool& stop) {
+    for (const auto& command : input.poll()) stop = stop || command == "stop" || command == "q";
+    return stop;
 }
 
 /// True if `extended` holds keyframes of `old` as well as newer ones.
@@ -132,10 +162,17 @@ int map(const Args& args) {
             throw Error("--out must differ from --load, so the old map survives a failed run");
         }
     }
+    if (fs::exists(fs::symlink_status(out))) {
+        throw Error("--out already exists; choose a new path");
+    }
 
     EngineConfig config;
     config.mode = sensorModeFromString(
         args.get("mode", previous.empty() ? "mono" : toString(existing.mode)));
+    if (!previous.empty() && args.has("mode") && config.mode != existing.mode) {
+        throw Error("--mode must match the loaded map's " + std::string(toString(existing.mode)) +
+                    " mode");
+    }
     if (config.mode == SensorMode::MonocularInertial || config.mode == SensorMode::RgbdInertial) {
         throw Error("the command line tool has no IMU input yet; use the library for IMU modes");
     }
@@ -166,28 +203,60 @@ int map(const Args& args) {
               << std::endl;
 
     std::vector<NamedMark> marks;
+    for (const auto& mark : existing.marks) {
+        Pose pose = Pose::Identity();
+        pose.translation() = mark.position;
+        NamedMark inherited{mark.name, {}};
+        inherited.recorder.add(mark.name, pose, existing.map);
+        marks.push_back(std::move(inherited));
+    }
     TrackingState state = TrackingState::NotInitialized;
     std::size_t frames = 0, tracked = 0, unnamed = 0;
     std::optional<Timestamp> firstTime;
     Captured captured;
     bool stop = false;
+    std::optional<Pose> lastPose;
+    auto recordMarksAt = [&](const std::vector<std::string>& names,
+                             const std::optional<Pose>& pose,
+                             const std::vector<LateTimedMark>& lateMarks) {
+        if (names.empty()) return;
+        if (!pose) {
+            std::cerr << "cannot mark while not tracking" << std::endl;
+            return;
+        }
+        const auto snapshot = engine->snapshot();
+        if (snapshot.keyframes.empty()) std::cerr << "no map to mark yet" << std::endl;
+        else {
+            for (const auto& name : names) {
+                if (!addMark(marks, name, *pose, snapshot)) continue;
+                for (const auto& late : lateMarks) {
+                    if (late.name != name) continue;
+                    std::cerr << "warning: timed mark '" << name << "' placed at "
+                              << late.placedAt << " s, " << late.lateBy << " s late"
+                              << std::endl;
+                    break;
+                }
+            }
+        }
+    };
     while (!stop && !interrupted() && source->next(captured)) {
-        pacer.wait(captured.time);
+        std::vector<std::string> names;
+        std::vector<LateTimedMark> lateMarks;
+        if (!pacer.wait(captured.time, [&] { return pollMappingCommands(input, stop, names); })) {
+            recordMarksAt(names, lastPose, lateMarks);
+            break;
+        }
         const auto result = engine->process(toFrame(captured));
         ++frames;
         if (result.pose) ++tracked;
+        lastPose = result.pose;
         if (result.state != state) {
             state = result.state;
             std::cerr << "frame " << frames << ": " << stateName(state) << std::endl;
         }
         if (!firstTime) firstTime = captured.time;
 
-        std::vector<std::string> names;
-        for (const auto& line : input.poll()) {
-            if (line == "stop" || line == "q") stop = true;
-            else if (line.rfind("mark ", 0) == 0) names.push_back(line.substr(5));
-            else if (!line.empty()) std::cerr << "commands: mark <name>, stop" << std::endl;
-        }
+        pollMappingCommands(input, stop, names);
         const int key = preview.show(captured.image, std::string(stateName(state)) +
                                                          "   m: mark   q: save and quit");
         if (key == 'q' || key == 27) stop = true;
@@ -196,19 +265,16 @@ int map(const Args& args) {
         for (auto it = timedMarks.begin(); it != timedMarks.end();) {
             if (result.pose && elapsed >= it->first) {
                 names.push_back(it->second);
+                if (elapsed > it->first) {
+                    lateMarks.push_back({it->second, elapsed, elapsed - it->first});
+                }
                 it = timedMarks.erase(it);
             } else {
                 ++it;
             }
         }
         if (names.empty()) continue;
-        if (!result.pose) {
-            std::cerr << "cannot mark while not tracking" << std::endl;
-            continue;
-        }
-        const auto snapshot = engine->snapshot();
-        if (snapshot.keyframes.empty()) std::cerr << "no map to mark yet" << std::endl;
-        else for (const auto& name : names) addMark(marks, name, *result.pose, snapshot);
+        recordMarksAt(names, result.pose, lateMarks);
     }
     if (frames == 0) throw Error("no frames received");
     std::cerr << "tracked " << tracked << " of " << frames << " frames; saving..." << std::endl;
@@ -216,15 +282,13 @@ int map(const Args& args) {
         throw Error("tracking never started; move the camera sideways in a textured scene");
     }
 
-    // Marks of the old map are anchored again, so they follow any correction of the engine.
-    for (const auto& mark : existing.marks) {
-        Pose pose = Pose::Identity();
-        pose.translation() = mark.position;
-        addMark(marks, mark.name, pose, existing.map);
+    if (!out.parent_path().empty()) fs::create_directories(out.parent_path());
+    if (!fs::create_directory(out)) {
+        throw Error("--out already exists; choose a new path");
     }
-
-    fs::create_directories(MapBundle::engineDir(out));
-    fs::remove(out / "manifest.json");  // not a valid map until everything is written
+    if (!fs::create_directory(MapBundle::engineDir(out))) {
+        throw Error("cannot create map engine directory");
+    }
     engine->saveMap(MapBundle::engineDir(out));
 
     MapBundle bundle;
@@ -284,7 +348,7 @@ int localize(const Args& args, std::ostream& out) {
     std::size_t frames = 0, tracked = 0;
     bool stop = false;
     while (!stop && !interrupted() && source->next(captured)) {
-        pacer.wait(captured.time);
+        if (!pacer.wait(captured.time, [&] { return pollLocalizeCommands(input, stop); })) break;
         const auto result = engine->process(toFrame(captured));
         ++frames;
         nlohmann::json line{{"time_ns", result.time}, {"state", stateName(result.state)}};
@@ -296,7 +360,7 @@ int localize(const Args& args, std::ostream& out) {
             line["orientation_xyzw"] = {q.x(), q.y(), q.z(), q.w()};
         }
         out << line.dump() << std::endl;
-        for (const auto& command : input.poll()) stop = stop || command == "stop" || command == "q";
+        pollLocalizeCommands(input, stop);
         const int key = preview.show(captured.image, stateName(result.state));
         if (key == 'q' || key == 27) stop = true;
     }

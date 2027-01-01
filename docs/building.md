@@ -47,5 +47,6 @@ cmake --preset sanitize && cmake --build --preset sanitize && ctest --preset san
 cmake --install build --prefix ~/slam-install
 ```
 
-The engine plugin finds the ORB vocabulary in `../share/slam` relative to itself. Set
+The engine plugin is installed alongside the `slam` executable and finds the ORB vocabulary in
+`../share/slam` relative to itself. Set
 `SLAM_ORB_VOCABULARY` to use another file, and `SLAM_PLUGIN_PATH` to add plugin directories.

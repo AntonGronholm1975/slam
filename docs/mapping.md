@@ -9,7 +9,9 @@ build/bin/slam map --calib camera.json --camera 0 --out maps/home
 ```
 
 Type `mark kitchen` and Enter to remember the current place (or press `m` in the preview), and
-`stop` (or `q`, or Ctrl-C) to save. `--mark-at 12.5:dock` adds a mark at a given time.
+`stop` (or `q`, or Ctrl-C) to save. `--mark-at 12.5:dock` adds a mark on the first tracked frame
+at or after that time; a warning reports how late it was placed if tracking was unavailable then.
+The output path must not already exist, so a failed run cannot destroy an existing map.
 
 Tips for one camera:
 
@@ -29,7 +31,9 @@ build/bin/slam map --load maps/home --camera 0 --out maps/home-2
 ```
 
 Start in, or drive through, a place the old map knows. The two parts are then joined. If they never
-connect, nothing is saved. The old map is never changed.
+connect, nothing is saved. The old map is never changed, and its mark names are reserved when
+adding marks to the extended map. If `--mode` is specified, it must match the loaded map's sensor
+mode.
 
 ## Localize
 
