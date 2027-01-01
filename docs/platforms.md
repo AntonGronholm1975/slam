@@ -13,6 +13,8 @@ ORB-SLAM3 runs on the CPU only. It does not use CUDA, the Jetson GPU or the Qual
 Maps are portable: a map made on a PC can be copied to an arm64 robot, also if the robot runs an older
 Ubuntu. This was checked with a map from Ubuntu 26.04 x86_64 on 22.04 x86_64 and on 24.04 arm64
 (emulated). Both must use the same ORB vocabulary, which is the case unless you changed it.
+Maps saved on Ubuntu 26.04 before the archive-version fix must first be loaded and saved again
+with the fixed engine on 26.04; otherwise they cannot be loaded on Ubuntu 22.04 or 24.04.
 
 ## On the board
 
