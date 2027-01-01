@@ -320,11 +320,8 @@ int map(const Args& args) {
     return 0;
 }
 
-int localize(const Args& args, std::ostream& out) {
-    const fs::path dir = args.require("map");
-    const auto bundle = MapBundle::load(dir);
-    const auto aligned = AlignedPlan::load(dir);
-
+FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle& bundle,
+                         const FrameHandler& onFrame) {
     EngineConfig config;
     config.mode = bundle.mode;
     config.camera = args.has("calib") ? CameraModel::load(args.get("calib")) : bundle.camera;
@@ -348,15 +345,30 @@ int localize(const Args& args, std::ostream& out) {
     std::cerr << "Localizing. Type `stop` or press Ctrl-C to end." << std::endl;
 
     Captured captured;
-    std::size_t frames = 0, tracked = 0;
+    FrameCounts counts;
     bool stop = false;
     while (!stop && !interrupted() && source->next(captured)) {
         if (!pacer.wait(captured.time, [&] { return pollLocalizeCommands(input, stop); })) break;
+        const Timestamp received = steadyNow();
         const auto result = engine->process(toFrame(captured));
-        ++frames;
+        ++counts.frames;
+        if (result.pose) ++counts.tracked;
+        if (!onFrame(result, received)) stop = true;
+        pollLocalizeCommands(input, stop);
+        const int key = preview.show(captured.image, stateName(result.state));
+        if (key == 'q' || key == 27) stop = true;
+    }
+    engine->stop();
+    return counts;
+}
+
+int localize(const Args& args, std::ostream& out) {
+    const fs::path dir = args.require("map");
+    const auto bundle = MapBundle::load(dir);
+    const auto aligned = AlignedPlan::load(dir);
+    const auto counts = followCamera(args, dir, bundle, [&](const TrackingResult& result, Timestamp) {
         nlohmann::json line{{"time_ns", result.time}, {"state", stateName(result.state)}};
         if (result.pose) {
-            ++tracked;
             const Eigen::Vector3d p = result.pose->translation();
             const Eigen::Quaterniond q(result.pose->linear());
             line["position"] = {p.x(), p.y(), p.z()};
@@ -367,13 +379,10 @@ int localize(const Args& args, std::ostream& out) {
             }
         }
         out << line.dump() << std::endl;
-        pollLocalizeCommands(input, stop);
-        const int key = preview.show(captured.image, stateName(result.state));
-        if (key == 'q' || key == 27) stop = true;
-    }
-    engine->stop();
-    std::cerr << "localized " << tracked << " of " << frames << " frames" << std::endl;
-    return tracked > 0 ? 0 : 2;
+        return true;
+    });
+    std::cerr << "localized " << counts.tracked << " of " << counts.frames << " frames" << std::endl;
+    return counts.tracked > 0 ? 0 : 2;
 }
 
 int info(const Args& args, std::ostream& out) {

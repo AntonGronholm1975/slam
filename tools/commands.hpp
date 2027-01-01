@@ -2,9 +2,12 @@
 
 #include "args.hpp"
 
+#include "slam/map/bundle.hpp"
+
 #include <opencv2/core.hpp>
 
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <string>
 #include <vector>
@@ -44,6 +47,21 @@ int info(const Args& args, std::ostream& out);
 int align(const Args& args);
 int exportMap(const Args& args);
 int importMap(const Args& args);
+int plan(const Args& args, std::ostream& out);
+int navigate(const Args& args, std::ostream& out);
+
+struct FrameCounts {
+    std::size_t frames = 0;
+    std::size_t tracked = 0;
+};
+
+/// Gets every result and the steady clock time its image arrived. Returns false to end.
+using FrameHandler = std::function<bool(const TrackingResult&, Timestamp received)>;
+
+/// Localizes in a map until the source ends, the user stops it or the handler returns false.
+/// Reads the source and engine options and rejects unknown ones, so read all others before.
+FrameCounts followCamera(const Args& args, const std::filesystem::path& mapDir,
+                         const MapBundle& bundle, const FrameHandler& onFrame);
 
 /// After extending a map: aligns the new map with the floor plan of the old one.
 void carryAlignment(const std::filesystem::path& from, const std::filesystem::path& to);

@@ -12,15 +12,16 @@
 #include <vector>
 
 namespace slam::cli {
-namespace {
-
-namespace fs = std::filesystem;
 
 Timestamp steadyNow() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
+namespace {
+
+namespace fs = std::filesystem;
 
 class CameraSource final : public Source {
 public:

@@ -23,6 +23,9 @@ public:
     virtual bool live() const { return false; }
 };
 
+/// The clock that live cameras stamp their frames with.
+Timestamp steadyNow();
+
 /// Reads `--camera N`, `--video FILE` or `--dataset DIR`. Width, height and fps are requests
 /// to the camera; zero keeps its default.
 std::unique_ptr<Source> openSource(const Args& args, int width, int height, double fps,

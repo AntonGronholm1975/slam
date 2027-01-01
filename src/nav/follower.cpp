@@ -1,0 +1,201 @@
+#include "slam/nav/follower.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <utility>
+
+namespace slam {
+namespace {
+
+double wrap(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
+
+}  // namespace
+
+Pose2d robotFromCamera(const Pose2d& camera, const CameraMount& mount) {
+    const double heading = wrap(camera.heading - mount.yaw);
+    const double c = std::cos(heading), s = std::sin(heading);
+    return {camera.x - c * mount.forward + s * mount.left,
+            camera.y - s * mount.forward - c * mount.left, heading};
+}
+
+void FollowerOptions::validate() const {
+    for (double value : {maxSpeed, maxTurnRate, acceleration, lookahead, goalTolerance, maxDeviation,
+                         poseTimeout}) {
+        if (!std::isfinite(value) || !(value > 0)) {
+            throw Error("follower: all limits must be finite and positive");
+        }
+    }
+}
+
+const char* toString(FollowState state) {
+    switch (state) {
+        case FollowState::Driving: return "driving";
+        case FollowState::Waiting: return "waiting";
+        case FollowState::OffRoute: return "off route";
+        case FollowState::Arrived: return "arrived";
+        case FollowState::Stopped: return "stopped";
+    }
+    return "unknown";
+}
+
+PathFollower::PathFollower(Route route, FollowerOptions options)
+    : route_(std::move(route)), options_(options) {
+    options_.validate();
+    if (route_.size() < 2) throw Error("follower: a route needs at least two points");
+    distance_.push_back(0);
+    for (std::size_t i = 0; i < route_.size(); ++i) {
+        if (!route_[i].allFinite()) throw Error("follower: invalid route");
+        if (i > 0) distance_.push_back(distance_.back() + (route_[i] - route_[i - 1]).norm());
+    }
+}
+
+Eigen::Vector2d PathFollower::pointAt(double distance) const {
+    if (distance >= distance_.back()) return route_.back();
+    const auto next = std::upper_bound(distance_.begin(), distance_.end(), std::max(0.0, distance));
+    const auto i = static_cast<std::size_t>(next - distance_.begin());
+    const double length = distance_[i] - distance_[i - 1];
+    const double part = (std::max(0.0, distance) - distance_[i - 1]) / length;
+    return route_[i - 1] + part * (route_[i] - route_[i - 1]);
+}
+
+VelocityCommand PathFollower::halt(FollowState state) {
+    state_ = state;
+    speed_ = 0;
+    turning_ = false;
+    return {};
+}
+
+VelocityCommand PathFollower::update(Timestamp now, const std::optional<Pose2d>& robot,
+                                     Timestamp poseTime) {
+    const double dt = lastUpdate_ ? std::clamp(toSeconds(now - *lastUpdate_), 0.0, 0.2) : 0.0;
+    lastUpdate_ = now;
+    if (state_ != FollowState::Driving && state_ != FollowState::Waiting) return halt(state_);
+    if (!robot || !std::isfinite(robot->x) || !std::isfinite(robot->y) ||
+        !std::isfinite(robot->heading) || toSeconds(now - poseTime) > options_.poseTimeout) {
+        return halt(FollowState::Waiting);
+    }
+    state_ = FollowState::Driving;
+
+    const Eigen::Vector2d position(robot->x, robot->y);
+    const double distanceToGoal = (route_.back() - position).norm();
+
+    // Look for the nearest point only a bit ahead, as the route may pass the same place twice.
+    constexpr double kStep = 0.02;
+    const double end = std::min(distance_.back(), progress_ + 2 * options_.lookahead + 0.5);
+    double deviation = (pointAt(progress_) - position).norm();
+    for (double d = progress_ + kStep; d < end + kStep; d += kStep) {
+        const double candidate = (pointAt(std::min(d, end)) - position).norm();
+        if (candidate < deviation) {
+            deviation = candidate;
+            progress_ = std::min(d, end);
+        }
+    }
+    if (deviation > options_.maxDeviation) return halt(FollowState::OffRoute);
+    const double remaining = distance_.back() - progress_;
+    if (distanceToGoal < options_.goalTolerance && remaining < 2 * options_.goalTolerance) {
+        return halt(FollowState::Arrived);
+    }
+
+    const Eigen::Vector2d toTarget = pointAt(progress_ + options_.lookahead) - position;
+    const double angle = wrap(std::atan2(toTarget.y(), toTarget.x()) - robot->heading);
+
+    constexpr double kStartTurning = 1.0, kEndTurning = 0.3;  // radians
+    turning_ = std::abs(angle) > (turning_ ? kEndTurning : kStartTurning);
+    if (turning_) {
+        speed_ = 0;
+        return {0, std::copysign(std::min(options_.maxTurnRate, 1.5 * std::abs(angle)), angle)};
+    }
+
+    const double curvature = 2 * std::sin(angle) / std::max(toTarget.norm(), 0.5 * options_.goalTolerance);
+    double speed = options_.maxSpeed;
+    if (std::abs(curvature) * speed > options_.maxTurnRate) {
+        speed = options_.maxTurnRate / std::abs(curvature);
+    }
+    speed = std::min(speed, std::sqrt(2 * options_.acceleration * std::max(0.0, remaining)) +
+                                0.1 * options_.maxSpeed);
+    speed_ = std::min(speed, speed_ + options_.acceleration * dt);
+    return {speed_, std::clamp(speed_ * curvature, -options_.maxTurnRate, options_.maxTurnRate)};
+}
+
+DriveLoop::DriveLoop(IRobotDrive& drive, FollowerOptions options, double rate)
+    : drive_(drive), options_(options), period_(0) {
+    options_.validate();
+    if (!std::isfinite(rate) || rate < 1 || rate > 1000) throw Error("drive loop: invalid rate");
+    period_ = std::chrono::nanoseconds(static_cast<std::int64_t>(1e9 / rate));
+    thread_ = std::thread([this] { run(); });
+}
+
+DriveLoop::~DriveLoop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        quit_ = true;
+    }
+    wake_.notify_all();
+    thread_.join();
+}
+
+Timestamp DriveLoop::now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void DriveLoop::follow(Route route) {
+    PathFollower follower(std::move(route), options_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    follower_ = std::move(follower);
+}
+
+void DriveLoop::setPose(const std::optional<Pose2d>& robot, Timestamp time) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pose_ = robot;
+    poseTime_ = time;
+}
+
+void DriveLoop::stop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (follower_) follower_->stop();
+    }
+    wake_.notify_all();
+}
+
+FollowState DriveLoop::state() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!error_.empty()) throw Error("drive: " + error_);
+    return follower_ ? follower_->state() : FollowState::Waiting;
+}
+
+void DriveLoop::run() {
+    std::string error;
+    try {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!quit_) {
+            VelocityCommand command;
+            FollowState state = FollowState::Waiting;
+            if (follower_) {
+                command = follower_->update(now(), pose_, poseTime_);
+                state = follower_->state();
+            }
+            lock.unlock();  // the robot's code may be slow
+            if (state == FollowState::Driving) drive_.drive(command);
+            else drive_.stop();
+            lock.lock();
+            if (!quit_) wake_.wait_for(lock, period_);
+        }
+    } catch (const std::exception& e) {
+        error = e.what();
+    } catch (...) {
+        error = "unknown error";
+    }
+    try {
+        drive_.stop();
+    } catch (...) {
+        if (error.empty()) error = "could not stop the robot";
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    error_ = error;
+}
+
+}  // namespace slam

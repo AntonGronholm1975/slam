@@ -91,9 +91,11 @@ The floor plan becomes an occupancy grid. Obstacles are inflated by the robot ra
 with a preference for clearance, and the path is shortened where there is line of sight.
 
 A pure-pursuit follower turns the path and the current pose into linear and angular velocity. It prefers
-driving arcs, since pure rotation is hard for monocular tracking.
+driving arcs, since pure rotation is hard for monocular tracking, and turns on the spot only when facing
+another way.
 
-The robot is connected by implementing `IRobotDrive`.
+The robot is connected by implementing `IRobotDrive`. Commands are sent from a separate thread, so the
+robot also stops when the camera or the engine hangs. See [planning and driving](navigation.md).
 
 ## Safety
 
