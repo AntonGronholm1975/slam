@@ -110,8 +110,9 @@ relevant certification.
 ## Licensing
 
 The SDK is Apache-2.0. ORB-SLAM3 is GPL-3.0, so its plugin is also GPL-3.0. Distributing a product that
-includes and loads that plugin means complying with the GPL for the combined work. A commercial product
-needs a different engine or a commercial ORB-SLAM3 license from its authors. This is not legal advice.
+includes and loads that plugin means complying with the GPL for the combined work. Commercial products
+can use the plugin if they comply with the GPL; otherwise, they need a different engine or a separate
+license from the ORB-SLAM3 authors. This is not legal advice.
 
 ## Roadmap
 
