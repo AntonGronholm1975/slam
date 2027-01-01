@@ -25,7 +25,7 @@ For an existing clone without the engine, run `git submodule update --init`.
 The ORB-SLAM3 sources need a lot of memory to compile. On boards with 8 GB or less, lower the
 job count (`-j2`).
 
-With CMake 3.21 or newer there are also presets: `release`, `debug` and `sanitize` (address and
+There are also presets: `release`, `debug` and `sanitize` (address and
 undefined behaviour checks, without the engine). For example:
 
 ```sh

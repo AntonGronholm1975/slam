@@ -1,7 +1,3 @@
-if(CMAKE_VERSION VERSION_LESS 3.18)
-  message(FATAL_ERROR "The ORB-SLAM3 plugin needs CMake 3.18 or newer")
-endif()
-
 add_subdirectory(ORB_SLAM3 EXCLUDE_FROM_ALL)
 
 add_library(slam_engine_orbslam3 MODULE orbslam3_engine.cpp)

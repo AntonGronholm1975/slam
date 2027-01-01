@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.23)
+cmake_minimum_required(VERSION 3.22)  # Ubuntu 22.04, JetPack 6
 project(slam VERSION 0.1.0 LANGUAGES CXX)
 
 option(SLAM_BUILD_TESTS "Build tests" ON)
@@ -22,6 +22,10 @@ if(SLAM_IGNORE_CONDA)
   string(REPLACE ":" ";" slam_path "$ENV{PATH}")
   foreach(dir IN LISTS slam_path)
     if(dir MATCHES "^(.*(conda|miniforge|mambaforge)[0-9]*(/envs/[^/]+)?)/(bin|condabin)/?$")
+      if(CMAKE_VERSION VERSION_LESS 3.23)  # no CMAKE_IGNORE_PREFIX_PATH
+        message(WARNING "Conda is on PATH (${CMAKE_MATCH_1}) and may provide wrong libraries. "
+          "Run `conda deactivate` or use CMake 3.23 or newer.")
+      endif()
       list(APPEND CMAKE_IGNORE_PREFIX_PATH "${CMAKE_MATCH_1}")
     endif()
   endforeach()

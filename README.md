@@ -8,7 +8,7 @@ planning and driving are not implemented yet (see the [design](docs/design.md)).
 
 ## Quick start
 
-Requires CMake 3.23 or later.
+Requires CMake 3.22 or later (Ubuntu 22.04 or newer).
 
 ```sh
 sudo apt install git cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev \
