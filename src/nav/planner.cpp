@@ -45,31 +45,60 @@ void distanceTransform(std::vector<float>& values) {
     values = std::move(result);
 }
 
+/// Calls `visit(x, y, length)` for every cell that a line touches, with the length inside it, until
+/// that returns false. A line through a corner touches all cells around it.
+template <typename Visit>
+bool visitCells(const OccupancyGrid& grid, const Eigen::Vector2d& from, const Eigen::Vector2d& to,
+                Visit&& visit) {
+    const Eigen::Vector2d a = from / grid.cellSize(), d = (to - from) / grid.cellSize();
+    const double length = (to - from).norm();
+    int cell[2] = {static_cast<int>(std::floor(a.x())), static_cast<int>(std::floor(a.y()))};
+    int step[2];
+    double next[2], delta[2];  // position along the line, 0 to 1, of the next cell border
+    for (int i = 0; i < 2; ++i) {
+        step[i] = d[i] > 0 ? 1 : -1;
+        const double border = d[i] > 0 ? cell[i] + 1 : cell[i];
+        next[i] = d[i] != 0 ? (border - a[i]) / d[i] : std::numeric_limits<double>::infinity();
+        delta[i] = d[i] != 0 ? 1 / std::abs(d[i]) : std::numeric_limits<double>::infinity();
+    }
+    double at = 0;
+    while (true) {
+        const double leave = std::min({next[0], next[1], 1.0});
+        if (!visit(cell[0], cell[1], std::max(0.0, leave - at) * length)) return false;
+        if (leave >= 1) return true;
+        at = leave;
+        const bool x = next[0] <= leave + 1e-9, y = next[1] <= leave + 1e-9;
+        if (x && y && (!visit(cell[0] + step[0], cell[1], 0) || !visit(cell[0], cell[1] + step[1], 0))) {
+            return false;
+        }
+        if (x) cell[0] += step[0], next[0] += delta[0];
+        if (y) cell[1] += step[1], next[1] += delta[1];
+    }
+}
+
 class Search {
 public:
     Search(const OccupancyGrid& grid, const PlannerOptions& options)
         : grid_(grid), options_(options) {}
 
-    bool isFree(int x, int y) const { return grid_.cellClearance(x, y) >= options_.robotRadius; }
+    bool isFree(int x, int y) const { return grid_.cellClearance(x, y) >= required(); }
 
     /// Cost per metre: one in open space, up to four close to walls.
     double costAt(double clearance) const {
         if (!(options_.comfort > 0)) return 1;
-        const double missing = 1 - (clearance - options_.robotRadius) / options_.comfort;
+        const double missing = 1 - (clearance - required()) / options_.comfort;
         return 1 + 3 * std::clamp(missing, 0.0, 1.0);
     }
 
     /// Cost of a straight line, or nothing if the robot does not fit along it.
     std::optional<double> lineCost(const Eigen::Vector2d& a, const Eigen::Vector2d& b) const {
-        const double length = (b - a).norm();
-        const int steps = std::max(1, static_cast<int>(std::ceil(length / (0.5 * grid_.cellSize()))));
-        double sum = 0;
-        for (int i = 0; i <= steps; ++i) {
-            const double clearance = grid_.clearance(a + (b - a) * i / steps);
-            if (clearance < options_.robotRadius) return std::nullopt;
-            sum += costAt(clearance);
-        }
-        return length * sum / (steps + 1);
+        double cost = 0;
+        const bool free = visitCells(grid_, a, b, [&](int x, int y, double length) {
+            cost += length * costAt(grid_.cellClearance(x, y));
+            return isFree(x, y);
+        });
+        if (!free) return std::nullopt;
+        return cost;
     }
 
     std::vector<Eigen::Vector2i> run(const Eigen::Vector2i& start, const Eigen::Vector2i& goal) const {
@@ -126,7 +155,7 @@ public:
     Eigen::Vector2i nearestFree(const Eigen::Vector2d& position) const {
         const auto cell = grid_.cellAt(position);
         if (isFree(cell.x(), cell.y())) return cell;
-        const int reach = static_cast<int>(std::ceil((options_.robotRadius + 0.2) / grid_.cellSize()));
+        const int reach = static_cast<int>(std::ceil((required() + 0.2) / grid_.cellSize()));
         std::optional<Eigen::Vector2i> found;
         double nearest = std::numeric_limits<double>::infinity();
         for (int y = cell.y() - reach; y <= cell.y() + reach; ++y) {
@@ -143,13 +172,10 @@ public:
     }
 
 private:
+    double required() const { return options_.robotRadius + options_.margin; }
+
     bool crossesWall(const Eigen::Vector2d& a, const Eigen::Vector2d& b) const {
-        const int steps =
-            std::max(1, static_cast<int>(std::ceil((b - a).norm() / (0.25 * grid_.cellSize()))));
-        for (int i = 0; i <= steps; ++i) {
-            if (grid_.clearance(a + (b - a) * i / steps) <= 0) return true;
-        }
-        return false;
+        return !visitCells(grid_, a, b, [&](int x, int y, double) { return !grid_.isWall(x, y); });
     }
 
     const OccupancyGrid& grid_;
@@ -182,24 +208,47 @@ OccupancyGrid OccupancyGrid::fromPlan(const FloorPlan& plan, double cellSize, in
     if (!std::isfinite(cellSize) || !(cellSize > 0)) throw Error("grid: cell size must be positive");
     OccupancyGrid grid;
     grid.cellSize_ = std::max(cellSize, plan.resolution);
-    grid.width_ = std::max(1, static_cast<int>(std::ceil(plan.width * plan.resolution / grid.cellSize_ - 1e-9)));
-    grid.height_ = std::max(1, static_cast<int>(std::ceil(plan.height * plan.resolution / grid.cellSize_ - 1e-9)));
+    // Cells that are partly outside the plan are left out, and so count as wall.
+    grid.width_ = static_cast<int>(std::floor(plan.width * plan.resolution / grid.cellSize_ + 1e-9));
+    grid.height_ = static_cast<int>(std::floor(plan.height * plan.resolution / grid.cellSize_ + 1e-9));
+    if (grid.width_ < 1 || grid.height_ < 1) throw Error("grid: the floor plan is smaller than a cell");
     const auto w = static_cast<std::size_t>(grid.width_);
     const auto h = static_cast<std::size_t>(grid.height_);
+    grid.wall_.assign(w * h, false);
 
     // A border of walls makes the outside of the plan count as wall.
-    std::vector<float> cells((w + 2) * (h + 2), kFar);
-    for (std::size_t x = 0; x < w + 2; ++x) cells[x] = cells[(h + 1) * (w + 2) + x] = 0;
-    for (std::size_t y = 0; y < h + 2; ++y) cells[y * (w + 2)] = cells[y * (w + 2) + w + 1] = 0;
-    for (int y = 0; y < plan.height; ++y) {
+    std::vector<bool> wall((w + 2) * (h + 2), false);
+    for (std::size_t x = 0; x < w + 2; ++x) wall[x] = wall[(h + 1) * (w + 2) + x] = true;
+    for (std::size_t y = 0; y < h + 2; ++y) wall[y * (w + 2)] = wall[y * (w + 2) + w + 1] = true;
+    const double scale = plan.resolution / grid.cellSize_;  // cells per pixel, at most one
+    const auto first = [&](int pixel) { return static_cast<int>(std::floor(pixel * scale + 1e-9)); };
+    const auto last = [&](int pixel) { return static_cast<int>(std::ceil((pixel + 1) * scale - 1e-9)) - 1; };
+    for (int row = 0; row < plan.height; ++row) {
+        const int y = plan.height - 1 - row;
         for (int x = 0; x < plan.width; ++x) {
-            const auto pixel = plan.pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(plan.width) +
+            const auto pixel = plan.pixels[static_cast<std::size_t>(row) * static_cast<std::size_t>(plan.width) +
                                            static_cast<std::size_t>(x)];
             if (pixel >= wallBelow) continue;
-            const auto cell = grid.cellAt(plan.worldFromPixel({double(x), double(y)}));
-            const auto cx = static_cast<std::size_t>(std::clamp(cell.x(), 0, grid.width_ - 1));
-            const auto cy = static_cast<std::size_t>(std::clamp(cell.y(), 0, grid.height_ - 1));
-            cells[(cy + 1) * (w + 2) + cx + 1] = 0;
+            for (int cy = first(y); cy <= std::min(last(y), grid.height_ - 1); ++cy) {
+                for (int cx = first(x); cx <= std::min(last(x), grid.width_ - 1); ++cx) {
+                    const auto ux = static_cast<std::size_t>(cx), uy = static_cast<std::size_t>(cy);
+                    wall[(uy + 1) * (w + 2) + ux + 1] = true;
+                    grid.wall_[uy * w + ux] = true;
+                }
+            }
+        }
+    }
+    // The gap between two cells is one cell less in each direction than between their centres.
+    // Growing the walls by one cell makes the distance between centres equal to that gap.
+    std::vector<float> cells((w + 2) * (h + 2), kFar);
+    for (std::size_t y = 0; y < h + 2; ++y) {
+        for (std::size_t x = 0; x < w + 2; ++x) {
+            if (!wall[y * (w + 2) + x]) continue;
+            for (std::size_t ny = y > 0 ? y - 1 : 0; ny <= std::min(y + 1, h + 1); ++ny) {
+                for (std::size_t nx = x > 0 ? x - 1 : 0; nx <= std::min(x + 1, w + 1); ++nx) {
+                    cells[ny * (w + 2) + nx] = 0;
+                }
+            }
         }
     }
 
@@ -220,10 +269,8 @@ OccupancyGrid OccupancyGrid::fromPlan(const FloorPlan& plan, double cellSize, in
     grid.clearance_.resize(w * h);
     for (std::size_t y = 0; y < h; ++y) {
         for (std::size_t x = 0; x < w; ++x) {
-            // To the edge of the wall cell instead of its centre.
-            const double cellsAway = std::sqrt(cells[(y + 1) * (w + 2) + x + 1]);
             grid.clearance_[y * w + x] =
-                static_cast<float>(std::max(0.0, cellsAway - 0.5) * grid.cellSize_);
+                static_cast<float>(std::sqrt(cells[(y + 1) * (w + 2) + x + 1]) * grid.cellSize_);
         }
     }
     return grid;
@@ -233,6 +280,12 @@ double OccupancyGrid::cellClearance(int x, int y) const {
     if (x < 0 || y < 0 || x >= width_ || y >= height_) return 0;
     return clearance_[static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
                       static_cast<std::size_t>(x)];
+}
+
+bool OccupancyGrid::isWall(int x, int y) const {
+    if (x < 0 || y < 0 || x >= width_ || y >= height_) return true;
+    return wall_[static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
+                 static_cast<std::size_t>(x)];
 }
 
 double OccupancyGrid::clearance(const Eigen::Vector2d& world) const {
@@ -256,7 +309,8 @@ Route planRoute(const OccupancyGrid& grid, const Eigen::Vector2d& start, const E
                 const PlannerOptions& options) {
     if (!start.allFinite() || !goal.allFinite()) throw Error("plan: invalid start or goal");
     if (!std::isfinite(options.robotRadius) || !(options.robotRadius > 0) ||
-        !std::isfinite(options.comfort) || options.comfort < 0) {
+        !std::isfinite(options.comfort) || options.comfort < 0 ||
+        !std::isfinite(options.margin) || options.margin < 0) {
         throw Error("plan: invalid robot size");
     }
     const Search search(grid, options);
@@ -268,14 +322,13 @@ Route planRoute(const OccupancyGrid& grid, const Eigen::Vector2d& start, const E
     const auto cells = search.run(startCell, goalCell);
     if (cells.empty()) throw Error("plan: there is no route wide enough for the robot");
 
+    const bool startIsFree = grid.cellAt(start) == startCell;
     Route route;
+    if (startIsFree) route.push_back(start);
     for (const auto& cell : cells) route.push_back(grid.center(cell.x(), cell.y()));
+    route.push_back(goal);
     route = straighten(search, route);
-    // Cells stand for everything inside them, so the exact ends are as free as their cells.
-    if (route.size() == 1) route.push_back(goal);
-    else route.back() = goal;
-    if (grid.cellAt(start) == startCell) route.front() = start;
-    else route.insert(route.begin(), start);
+    if (!startIsFree) route.insert(route.begin(), start);
     return route;
 }
 

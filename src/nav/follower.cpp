@@ -20,8 +20,8 @@ Pose2d robotFromCamera(const Pose2d& camera, const CameraMount& mount) {
 }
 
 void FollowerOptions::validate() const {
-    for (double value : {maxSpeed, maxTurnRate, acceleration, lookahead, goalTolerance, maxDeviation,
-                         poseTimeout}) {
+    for (double value : {maxSpeed, maxTurnRate, acceleration, lookahead, maxCornerCut, goalTolerance,
+                         maxDeviation, poseTimeout}) {
         if (!std::isfinite(value) || !(value > 0)) {
             throw Error("follower: all limits must be finite and positive");
         }
@@ -57,6 +57,30 @@ Eigen::Vector2d PathFollower::pointAt(double distance) const {
     const double length = distance_[i] - distance_[i - 1];
     const double part = (std::max(0.0, distance) - distance_[i - 1]) / length;
     return route_[i - 1] + part * (route_[i] - route_[i - 1]);
+}
+
+/// The farthest point within the lookahead for which the straight way there stays close to the route.
+Eigen::Vector2d PathFollower::target(const Eigen::Vector2d& position) const {
+    constexpr double kStep = 0.02;
+    const Eigen::Vector2d base = pointAt(progress_);
+    const double nearest = std::min(0.05, options_.lookahead);
+    for (double ahead = options_.lookahead; ahead > nearest; ahead -= kStep) {
+        // Measured from the route itself, as the robot may be beside it.
+        const Eigen::Vector2d chord = pointAt(progress_ + ahead) - base;
+        const double length = chord.norm();
+        double cut = 0;
+        for (double d = kStep; d < ahead; d += kStep) {
+            const Eigen::Vector2d p = pointAt(progress_ + d) - base;
+            const double along = length > 0 ? std::clamp(p.dot(chord) / length, 0.0, length) : 0.0;
+            const Eigen::Vector2d foot = length > 0 ? Eigen::Vector2d(chord * (along / length))
+                                                    : Eigen::Vector2d(0, 0);
+            cut = std::max(cut, (p - foot).norm());
+        }
+        if (cut <= options_.maxCornerCut) return pointAt(progress_ + ahead);
+    }
+    const Eigen::Vector2d close = pointAt(progress_ + nearest);
+    // Avoids steering wildly at a point that is practically reached.
+    return (close - position).norm() > 0.02 ? close : pointAt(progress_ + nearest + 0.05);
 }
 
 VelocityCommand PathFollower::halt(FollowState state) {
@@ -97,7 +121,7 @@ VelocityCommand PathFollower::update(Timestamp now, const std::optional<Pose2d>&
         return halt(FollowState::Arrived);
     }
 
-    const Eigen::Vector2d toTarget = pointAt(progress_ + options_.lookahead) - position;
+    const Eigen::Vector2d toTarget = target(position) - position;
     const double angle = wrap(std::atan2(toTarget.y(), toTarget.x()) - robot->heading);
 
     constexpr double kStartTurning = 1.0, kEndTurning = 0.3;  // radians
@@ -151,6 +175,10 @@ void DriveLoop::setPose(const std::optional<Pose2d>& robot, Timestamp time) {
     std::lock_guard<std::mutex> lock(mutex_);
     pose_ = robot;
     poseTime_ = time;
+    if (!robot) {
+        wakeUp_ = true;
+        wake_.notify_all();
+    }
 }
 
 void DriveLoop::stop() {
@@ -158,7 +186,13 @@ void DriveLoop::stop() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (follower_) follower_->stop();
     }
-    wake_.notify_all();
+    // A command that is being sent now finishes first; later ones see the stopped follower.
+    std::lock_guard<std::mutex> driving(driveMutex_);
+    try {
+        drive_.stop();
+    } catch (const std::exception& e) {
+        throw Error(std::string("drive: ") + e.what());
+    }
 }
 
 FollowState DriveLoop::state() const {
@@ -170,19 +204,30 @@ FollowState DriveLoop::state() const {
 void DriveLoop::run() {
     std::string error;
     try {
-        std::unique_lock<std::mutex> lock(mutex_);
-        while (!quit_) {
-            VelocityCommand command;
-            FollowState state = FollowState::Waiting;
-            if (follower_) {
-                command = follower_->update(now(), pose_, poseTime_);
-                state = follower_->state();
+        while (true) {
+            {
+                std::lock_guard<std::mutex> driving(driveMutex_);
+                VelocityCommand command;
+                FollowState state = FollowState::Waiting;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (quit_) break;
+                    wakeUp_ = false;
+                    if (follower_) {
+                        command = follower_->update(now(), pose_, poseTime_);
+                        state = follower_->state();
+                    }
+                }
+                if (state == FollowState::Driving) drive_.drive(command);
+                else drive_.stop();
             }
-            lock.unlock();  // the robot's code may be slow
-            if (state == FollowState::Driving) drive_.drive(command);
-            else drive_.stop();
-            lock.lock();
-            if (!quit_) wake_.wait_for(lock, period_);
+            std::unique_lock<std::mutex> lock(mutex_);
+            auto wait = period_;
+            // Do not keep moving after the position has become too old.
+            const std::chrono::nanoseconds expiry(
+                poseTime_ + static_cast<std::int64_t>(options_.poseTimeout * 1e9) + 1'000'000 - now());
+            if (pose_ && expiry.count() > 0) wait = std::min(wait, expiry);
+            wake_.wait_for(lock, wait, [this] { return quit_ || wakeUp_; });
         }
     } catch (const std::exception& e) {
         error = e.what();
@@ -190,6 +235,7 @@ void DriveLoop::run() {
         error = "unknown error";
     }
     try {
+        std::lock_guard<std::mutex> driving(driveMutex_);
         drive_.stop();
     } catch (...) {
         if (error.empty()) error = "could not stop the robot";

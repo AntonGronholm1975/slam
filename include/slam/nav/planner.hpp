@@ -13,17 +13,19 @@ namespace slam {
 /// Everything outside the floor plan counts as wall.
 class OccupancyGrid {
 public:
-    /// Pixels darker than `wallBelow` are walls. Cells are at least one plan pixel wide.
+    /// Pixels darker than `wallBelow` are walls. Cells are at least one plan pixel wide. A cell is a
+    /// wall if any part of it is.
     static OccupancyGrid fromPlan(const FloorPlan& plan, double cellSize = 0.05, int wallBelow = 128);
 
     int width() const { return width_; }
     int height() const { return height_; }
     double cellSize() const { return cellSize_; }
 
-    /// Metres from a point to the nearest wall, correct to about one cell. Zero inside walls.
+    /// Metres to the nearest wall that are certain for every point of the cell. The real distance
+    /// is up to about two cells larger.
     double clearance(const Eigen::Vector2d& world) const;
     double cellClearance(int x, int y) const;
-    bool isWall(int x, int y) const { return cellClearance(x, y) <= 0; }
+    bool isWall(int x, int y) const;
     Eigen::Vector2d center(int x, int y) const;
     Eigen::Vector2i cellAt(const Eigen::Vector2d& world) const;
 
@@ -32,13 +34,16 @@ private:
     int height_ = 0;
     double cellSize_ = 0;
     std::vector<float> clearance_;  ///< row by row, bottom row first
+    std::vector<bool> wall_;
 };
 
 using Route = std::vector<Eigen::Vector2d>;
 
 struct PlannerOptions {
     double robotRadius = 0.15;  ///< from the robot's turning centre to its farthest corner
-    /// Extra distance to walls that is preferred where there is room.
+    /// Extra distance that is always kept, because the robot does not follow a route exactly.
+    double margin = 0.05;
+    /// Further distance to walls that is preferred where there is room.
     double comfort = 0.25;
 };
 

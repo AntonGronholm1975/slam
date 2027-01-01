@@ -6,12 +6,12 @@
 Replace set_wheels() with the code for your motor controller.
 """
 import json
-import queue
 import sys
 import threading
+import time
 
 WHEEL_DISTANCE = 0.15  # metres between the left and right wheel
-WATCHDOG = 0.3  # stop if no command arrives for this many seconds
+WATCHDOG = 0.3  # stop if the last command is older than this many seconds
 
 
 def set_wheels(left, right):
@@ -19,26 +19,39 @@ def set_wheels(left, right):
     print(f"left {left:+.3f}  right {right:+.3f}", flush=True)
 
 
-def read_commands(commands):
-    try:
-        for line in sys.stdin:
-            commands.put(json.loads(line))
-    finally:
-        commands.put(None)
+class LatestCommand:
+    """Keeps only the newest command, so that slow motors never work through old ones."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.command, self.time, self.ended = None, 0.0, False
+
+    def read(self):
+        try:
+            for line in sys.stdin:
+                command = json.loads(line)
+                with self.changed:
+                    self.command, self.time = command, time.monotonic()
+                    self.changed.notify()
+        finally:
+            with self.changed:
+                self.ended = True
+                self.changed.notify()
+
+    def take(self):
+        """The next command, or None if there is no recent one."""
+        with self.changed:
+            self.changed.wait_for(lambda: self.command or self.ended, timeout=WATCHDOG)
+            command, self.command = self.command, None
+            return command if time.monotonic() - self.time < WATCHDOG else None
 
 
 def main():
-    commands = queue.Queue()
-    threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
+    latest = LatestCommand()
+    threading.Thread(target=latest.read, daemon=True).start()
     try:
-        while True:
-            try:
-                command = commands.get(timeout=WATCHDOG)
-            except queue.Empty:
-                set_wheels(0, 0)
-                continue
-            if command is None:
-                break
+        while not latest.ended:
+            command = latest.take() or {"linear": 0, "angular": 0}
             turn = command["angular"] * WHEEL_DISTANCE / 2
             set_wheels(command["linear"] - turn, command["linear"] + turn)
     finally:

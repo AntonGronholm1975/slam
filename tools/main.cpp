@@ -92,7 +92,6 @@ int main(int argc, char** argv) {
         out << kUsage;
         return command.empty() ? 1 : 0;
     }
-    std::signal(SIGPIPE, SIG_IGN);  // reported as a write error instead
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
     try {

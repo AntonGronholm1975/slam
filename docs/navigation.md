@@ -21,7 +21,8 @@ Places are marks of the map, or `X,Y` in metres on the floor plan. The route is 
 | `--comfort` | 0.25 | Extra distance to walls, kept where there is room |
 | `--wall-below` | 128 | Gray level below which a pixel is a wall, 1 to 255 |
 
-Add the position error of your map to the robot radius: with errors of 10 cm, a robot of 15 cm needs
+5 cm are always added because the robot does not follow a route exactly. Add the position error of your
+map yourself: with errors of 10 cm, a robot of 15 cm needs
 `--robot-radius 0.25`. Doors drawn closed on the plan are walls; erase them in the image. Draw furniture
 that does not move as black boxes.
 
@@ -46,7 +47,7 @@ motors in `set_wheels()`. Run it first with the wheels off the ground.
 |--------|---------|---------|
 | `--max-speed` | 0.15 | m/s |
 | `--max-turn-rate` | 0.6 | rad/s; turning fast loses tracking with one camera |
-| `--lookahead` | 0.3 | Metres; larger is smoother but cuts corners |
+| `--lookahead` | 0.3 | Metres; larger is smoother |
 | `--goal-tolerance` | 0.1 | Metres |
 | `--camera-forward`, `--camera-left` | 0 | Metres from the turning centre to the camera |
 | `--camera-yaw` | 0 | Degrees the camera points left of straight ahead |

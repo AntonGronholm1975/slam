@@ -74,9 +74,10 @@ TEST(Grid, ClearanceFollowsTheWorldFrame) {
     slam::FloorPlan plan{40, 20, 0.1, std::vector<std::uint8_t>(800, 255)};
     plan.pixels[19 * 40] = 0;  // bottom-left pixel
     const auto grid = slam::OccupancyGrid::fromPlan(plan, 0.1);
-    EXPECT_EQ(grid.clearance({0.05, 0.05}), 0);
-    EXPECT_GT(grid.clearance({0.05, 1.95}), 0);
-    EXPECT_NEAR(grid.clearance({1.0, 1.0}), 1.0, 0.11);  // the edge of the plan is a wall
+    EXPECT_TRUE(grid.isWall(0, 0));
+    EXPECT_FALSE(grid.isWall(0, 19));
+    EXPECT_LE(grid.clearance({1.0, 1.0}), 1.0);  // the edge of the plan is a wall
+    EXPECT_GE(grid.clearance({1.0, 1.0}), 0.8);
     EXPECT_EQ(grid.clearance({-1, 1}), 0);
 }
 
@@ -86,7 +87,7 @@ TEST(Planner, GoesThroughTheDoorAndKeepsItsDistance) {
     const auto route = slam::planRoute(grid, kStart, kGoal, planner);
     EXPECT_EQ(route.front(), kStart);
     EXPECT_EQ(route.back(), kGoal);
-    EXPECT_GE(smallestClearance(grid, route), planner.robotRadius);
+    EXPECT_GE(smallestClearance(grid, route), planner.robotRadius + planner.margin);
     EXPECT_LT(route.size(), 20u);
 }
 
@@ -208,8 +209,8 @@ TEST(DriveLoop, StopsOnDestructionAndOnErrors) {
     slam::DriveLoop loop(drive, options(), 100);
     loop.follow({{0, 0}, {3, 0}});
     loop.setPose(slam::Pose2d{0, 0, 0}, slam::DriveLoop::now());
-    drive.broken = true;
     const int stops = drive.stops;
+    drive.broken = true;
     EXPECT_TRUE(eventually([&] {
         try {
             loop.state();
@@ -221,4 +222,89 @@ TEST(DriveLoop, StopsOnDestructionAndOnErrors) {
     }));
     EXPECT_GT(drive.stops, stops);
     EXPECT_FALSE(drive.moving);
+}
+
+TEST(Grid, ClearanceIsNeverTooLarge) {
+    // Pixels and cells of different sizes, and a plan that is not a whole number of cells.
+    slam::FloorPlan plan{53, 41, 0.04, std::vector<std::uint8_t>(53 * 41, 255)};
+    std::mt19937 random(3);
+    std::vector<Vector2d> corners;
+    for (int i = 0; i < 12; ++i) {
+        const int x = static_cast<int>(random() % 53), y = static_cast<int>(random() % 41);
+        plan.pixels[static_cast<std::size_t>(y * 53 + x)] = 0;
+        corners.emplace_back(x * 0.04, (40 - y) * 0.04);
+    }
+    const auto grid = slam::OccupancyGrid::fromPlan(plan, 0.05);
+    std::uniform_real_distribution<double> anyX(-0.1, 2.3), anyY(-0.1, 1.8);
+    for (int i = 0; i < 20000; ++i) {
+        const Vector2d p(anyX(random), anyY(random));
+        double real = std::min({p.x(), p.y(), 53 * 0.04 - p.x(), 41 * 0.04 - p.y()});
+        for (const auto& corner : corners) {
+            const double dx = std::max({corner.x() - p.x(), p.x() - corner.x() - 0.04, 0.0});
+            const double dy = std::max({corner.y() - p.y(), p.y() - corner.y() - 0.04, 0.0});
+            real = std::min(real, std::hypot(dx, dy));
+        }
+        ASSERT_LE(grid.clearance(p), std::max(real, 0.0) + 1e-6) << p.transpose();
+    }
+}
+
+TEST(Follower, KeepsTheRobotRadiusAroundCorners) {
+    // A wall fills the lower right quarter. The route turns around its corner.
+    slam::FloorPlan plan{200, 200, 0.02, std::vector<std::uint8_t>(40000, 255)};
+    for (int y = 100; y < 200; ++y) {
+        for (int x = 100; x < 200; ++x) plan.pixels[static_cast<std::size_t>(y * 200 + x)] = 0;
+    }
+    const auto grid = slam::OccupancyGrid::fromPlan(plan, 0.02);
+    slam::PlannerOptions planner;
+    planner.comfort = 0;  // as close to the wall as allowed
+    const auto planned = slam::planRoute(grid, {1.0, 0.4}, {3.4, 2.6}, planner);
+    const double close = planner.robotRadius + planner.margin;
+    const slam::Route sharp{{0.6, 2 + close}, {2 - close, 2 + close}, {2 - close, 0.6}};
+    for (const auto& route : {planned, sharp}) {
+        slam::PathFollower follower(route, options());
+        const Vector2d along = route[1] - route[0];
+        slam::Pose2d robot{route[0].x(), route[0].y(), std::atan2(along.y(), along.x())};
+        slam::Timestamp time = 0;
+        for (int i = 0; i < 4000 && follower.state() != slam::FollowState::Arrived; ++i) {
+            time += kTick;
+            const auto command = follower.update(time, robot, time);
+            robot.x += command.linear * std::cos(robot.heading) * 0.05;
+            robot.y += command.linear * std::sin(robot.heading) * 0.05;
+            robot.heading += command.angular * 0.05;
+            const double distance = std::hypot(std::max(2 - robot.x, 0.0), std::max(robot.y - 2, 0.0));
+            ASSERT_GE(distance, planner.robotRadius) << robot.x << " " << robot.y;
+        }
+        EXPECT_EQ(follower.state(), slam::FollowState::Arrived);
+    }
+}
+
+TEST(DriveLoop, NoCommandFollowsAStop) {
+    FakeDrive drive;
+    slam::DriveLoop loop(drive, options(), 1000);
+    for (int i = 0; i < 100; ++i) {
+        loop.follow({{0, 0}, {3, 0}});
+        ASSERT_TRUE(eventually([&] {
+            loop.setPose(slam::Pose2d{0, 0, 0}, slam::DriveLoop::now());
+            return drive.moving.load();
+        }));
+        loop.stop();
+        const int drives = drive.drives;
+        ASSERT_FALSE(drive.moving);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        ASSERT_EQ(drive.drives, drives);
+    }
+}
+
+TEST(DriveLoop, StopsInTimeAtALowRate) {
+    FakeDrive drive;
+    slam::DriveLoop loop(drive, options(), 1);
+    loop.setPose(slam::Pose2d{0, 0, 0}, slam::DriveLoop::now());
+    loop.follow({{0, 0}, {0, 3}});  // turns at once
+    slam::Timestamp last = 0;
+    ASSERT_TRUE(eventually([&] {
+        if (!drive.moving) loop.setPose(slam::Pose2d{0, 0, 0}, last = slam::DriveLoop::now());
+        return drive.moving.load();
+    }));
+    ASSERT_TRUE(eventually([&] { return !drive.moving; }));
+    EXPECT_LT(slam::toSeconds(slam::DriveLoop::now() - last), options().poseTimeout + 0.15);
 }

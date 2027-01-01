@@ -16,7 +16,8 @@ struct VelocityCommand {
     double angular = 0;  ///< rad/s, counter-clockwise
 };
 
-/// Implement this for your robot.
+/// Implement this for your robot. DriveLoop calls it from more than one thread, but never at the same
+/// time. It must not call the DriveLoop.
 class IRobotDrive {
 public:
     virtual ~IRobotDrive() = default;
@@ -39,7 +40,8 @@ struct FollowerOptions {
     double maxSpeed = 0.15;  ///< m/s
     double maxTurnRate = 0.6;  ///< rad/s
     double acceleration = 0.3;  ///< m/s^2
-    double lookahead = 0.3;  ///< metres; larger is smoother but cuts corners
+    double lookahead = 0.3;  ///< metres; larger is smoother
+    double maxCornerCut = 0.03;  ///< metres; looks less far ahead where it would cut more
     double goalTolerance = 0.1;  ///< metres
     double maxDeviation = 0.4;  ///< metres from the route before stopping
     double poseTimeout = 0.5;  ///< seconds without a new position before stopping
@@ -66,11 +68,14 @@ public:
     /// `robot` is the latest known position, measured at `poseTime`. Both times are from the same
     /// clock.
     VelocityCommand update(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime);
-    void stop() { state_ = FollowState::Stopped; }
+    void stop() {
+        if (state_ != FollowState::Arrived) state_ = FollowState::Stopped;
+    }
     FollowState state() const { return state_; }
 
 private:
     Eigen::Vector2d pointAt(double distance) const;
+    Eigen::Vector2d target(const Eigen::Vector2d& position) const;
     VelocityCommand halt(FollowState state);
 
     Route route_;
@@ -97,6 +102,8 @@ public:
     void follow(Route route);
     /// Call for every camera frame; nothing if the position is unknown.
     void setPose(const std::optional<Pose2d>& robot, Timestamp time);
+    /// When this returns the robot has been told to stop, and no motion command follows until
+    /// another route is given. Throws slam::Error if that failed.
     void stop();
     /// Throws slam::Error if the robot could not be commanded.
     FollowState state() const;
@@ -107,6 +114,7 @@ private:
     IRobotDrive& drive_;
     FollowerOptions options_;
     std::chrono::nanoseconds period_;
+    std::mutex driveMutex_;  ///< held while the robot is commanded; locked before mutex_
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     std::optional<PathFollower> follower_;
@@ -114,6 +122,7 @@ private:
     Timestamp poseTime_ = 0;
     std::string error_;
     bool quit_ = false;
+    bool wakeUp_ = false;
     std::thread thread_;
 };
 

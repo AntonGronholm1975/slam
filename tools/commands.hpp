@@ -60,8 +60,10 @@ using FrameHandler = std::function<bool(const TrackingResult&, Timestamp receive
 
 /// Localizes in a map until the source ends, the user stops it or the handler returns false.
 /// Reads the source and engine options and rejects unknown ones, so read all others before.
+/// `onEnd` is called after the last frame, also after errors, before the slow engine shutdown.
 FrameCounts followCamera(const Args& args, const std::filesystem::path& mapDir,
-                         const MapBundle& bundle, const FrameHandler& onFrame);
+                         const MapBundle& bundle, const FrameHandler& onFrame,
+                         const std::function<void()>& onEnd = {});
 
 /// After extending a map: aligns the new map with the floor plan of the old one.
 void carryAlignment(const std::filesystem::path& from, const std::filesystem::path& to);

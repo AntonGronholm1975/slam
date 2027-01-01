@@ -321,7 +321,7 @@ int map(const Args& args) {
 }
 
 FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle& bundle,
-                         const FrameHandler& onFrame) {
+                         const FrameHandler& onFrame, const std::function<void()>& onEnd) {
     EngineConfig config;
     config.mode = bundle.mode;
     config.camera = args.has("calib") ? CameraModel::load(args.get("calib")) : bundle.camera;
@@ -344,6 +344,18 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
     engine->start(config);
     std::cerr << "Localizing. Type `stop` or press Ctrl-C to end." << std::endl;
 
+    struct AtEnd {
+        const std::function<void()>& call;
+        ~AtEnd() {
+            try {
+                if (call) call();
+            } catch (const std::exception& e) {
+                std::cerr << "error: " << e.what() << std::endl;
+            }
+        }
+    };
+    std::optional<AtEnd> atEnd;
+    atEnd.emplace(AtEnd{onEnd});
     Captured captured;
     FrameCounts counts;
     bool stop = false;
@@ -358,6 +370,7 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
         const int key = preview.show(captured.image, stateName(result.state));
         if (key == 'q' || key == 27) stop = true;
     }
+    atEnd.reset();
     engine->stop();
     return counts;
 }

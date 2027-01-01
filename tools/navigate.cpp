@@ -9,8 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <iostream>
-#include <mutex>
 
 namespace slam::cli {
 namespace {
@@ -52,7 +52,10 @@ PlannerOptions plannerOptions(const Args& args) {
 OccupancyGrid makeGrid(const Args& args, const FloorPlan& plan) {
     const double wallBelow = args.number("wall-below", 128);
     if (!(wallBelow >= 1 && wallBelow <= 255)) throw Error("--wall-below must be 1 to 255");
-    return OccupancyGrid::fromPlan(plan, 0.05, static_cast<int>(wallBelow));
+    // Fine cells waste little space beside walls; large buildings get coarser ones.
+    const double area = plan.width * plan.resolution * plan.height * plan.resolution;
+    const double cell = std::max(0.02, std::sqrt(area / 4e6));
+    return OccupancyGrid::fromPlan(plan, cell, static_cast<int>(wallBelow));
 }
 
 nlohmann::json toJson(const Route& route) {
@@ -70,8 +73,9 @@ void drawRoute(const FloorPlan& plan, const OccupancyGrid& grid, const PlannerOp
                                           static_cast<std::size_t>(x)];
             const double clearance = grid.clearance(plan.worldFromPixel({double(x), double(y)}));
             cv::Vec3b colour(gray, gray, gray);
-            if (clearance <= 0) colour = {60, 60, 200};
-            else if (clearance < options.robotRadius) colour = {190, 190, 255};
+            const auto cell = grid.cellAt(plan.worldFromPixel({double(x), double(y)}));
+            if (grid.isWall(cell.x(), cell.y())) colour = {60, 60, 200};
+            else if (clearance < options.robotRadius + options.margin) colour = {190, 190, 255};
             image.at<cv::Vec3b>(y, x) = colour;
         }
     }
@@ -148,6 +152,7 @@ int navigate(const Args& args, std::ostream& out) {
                  "furniture or stairs. Stay close and be ready to switch it off."
               << std::endl;
 
+    std::signal(SIGPIPE, SIG_IGN);  // JsonDrive reports it
     JsonDrive drive(out);
     DriveLoop loop(drive, follower);
     constexpr int kMaxRoutes = 10;
@@ -171,9 +176,8 @@ int navigate(const Args& args, std::ostream& out) {
             shown = state;
         }
         return state != FollowState::Arrived;
-    });
+    }, [&] { loop.stop(); });
     const bool arrived = loop.state() == FollowState::Arrived;
-    loop.stop();
     std::cerr << (arrived ? "arrived" : "ended before reaching the goal") << std::endl;
     return arrived ? 0 : 2;
 }
