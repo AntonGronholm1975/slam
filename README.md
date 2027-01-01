@@ -6,6 +6,8 @@ The project is under initial development. See the [design](docs/design.md).
 
 ## Build and test
 
+Requires CMake 3.23 or later.
+
 ```sh
 sudo apt install cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev
 cmake -S . -B build -G Ninja

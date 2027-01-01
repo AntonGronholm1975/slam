@@ -11,13 +11,17 @@ namespace slam {
 
 void CameraModel::validate() const {
     if (width <= 0 || height <= 0) throw Error("camera: image size must be positive");
-    if (!(fx > 0) || !(fy > 0)) throw Error("camera: focal lengths must be positive");
-    if (!(fps > 0)) throw Error("camera: fps must be positive");
+    if (!std::isfinite(fx) || !std::isfinite(fy) || !(fx > 0) || !(fy > 0))
+        throw Error("camera: focal lengths must be finite and positive");
+    if (!std::isfinite(fps) || !(fps > 0)) throw Error("camera: fps must be finite and positive");
     if (!std::isfinite(cx) || !std::isfinite(cy)) throw Error("camera: invalid principal point");
     const auto n = distortion.size();
     if (type == Type::Fisheye && n != 4) throw Error("camera: fisheye needs 4 distortion values");
     if (type == Type::Pinhole && n != 0 && n != 4 && n != 5)
         throw Error("camera: pinhole needs 0, 4 or 5 distortion values");
+    for (double coefficient : distortion) {
+        if (!std::isfinite(coefficient)) throw Error("camera: invalid distortion value");
+    }
 }
 
 std::string CameraModel::toJson() const {
@@ -66,6 +70,7 @@ CameraModel CameraModel::load(const std::filesystem::path& file) {
 void CameraModel::save(const std::filesystem::path& file) const {
     std::ofstream out(file);
     out << toJson() << '\n';
+    out.close();
     if (!out) throw Error("cannot write " + file.string());
 }
 

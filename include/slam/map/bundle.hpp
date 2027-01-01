@@ -28,6 +28,8 @@ struct MapBundle {
 
     static std::filesystem::path engineDir(const std::filesystem::path& dir) { return dir / "engine"; }
 
+    /// Writes a new bundle; an existing manifest is never overwritten. Save engine data only
+    /// into a new directory, before calling this method.
     void save(const std::filesystem::path& dir) const;
     static MapBundle load(const std::filesystem::path& dir);
 };
@@ -38,6 +40,7 @@ class MarkRecorder {
 public:
     void add(const std::string& name, const Pose& cameraPose, const MapSnapshot& now);
     /// Positions in the final map. Throws if a mark lost all its keyframes.
+    /// Scale is estimated from surviving keyframe pairs, or assumed unchanged if unavailable.
     std::vector<Mark> resolve(const MapSnapshot& final) const;
     std::size_t size() const { return pending_.size(); }
 
@@ -45,6 +48,7 @@ private:
     struct Anchor {
         std::uint64_t keyframe;
         Eigen::Vector3d offset;  ///< mark position in the keyframe's camera frame
+        Eigen::Vector3d position;  ///< keyframe position when the mark was recorded
     };
     struct Pending {
         std::string name;

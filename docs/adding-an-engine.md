@@ -16,7 +16,7 @@ An engine is a shared library named `libslam_engine_<name>.so`.
 | `info` | Name, version and the sensor modes that work |
 | `start` | Creates a new map, or loads `loadMapDir`. With `localizationOnly` the map must not grow. Throws `slam::Error` |
 | `process` | Takes one frame, returns the state and, while tracking, `T_map_camera` |
-| `snapshot` | Keyframes and points of the current map. Keyframe ids stay stable while a keyframe exists |
+| `snapshot` | Keyframes and points of the current map. Keyframe ids stay stable and are never reused for a different keyframe within a map, even after culling |
 | `saveMap` | Writes everything needed to reload the map into the given directory. Called after the last frame |
 | `stop` | Joins all threads. `start` may be called again |
 

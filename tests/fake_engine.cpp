@@ -52,6 +52,7 @@ public:
     void saveMap(const std::filesystem::path& dir) override {
         std::ofstream out(dir / "fake.map");
         out << mapped_ << '\n';
+        out.close();
         if (!out) throw slam::Error("fake: cannot save map");
     }
 
@@ -65,9 +66,14 @@ private:
     }
 
     static bool black(const slam::ImageView& image) {
+        std::size_t channels = 1;
+        if (image.format == slam::PixelFormat::Rgb8 || image.format == slam::PixelFormat::Bgr8)
+            channels = 3;
+        else if (image.format == slam::PixelFormat::Depth16)
+            channels = 2;
         for (int y = 0; y < image.height; ++y) {
             const auto* row = image.data + y * image.stride;
-            for (int x = 0; x < image.width; ++x) {
+            for (std::size_t x = 0; x < static_cast<std::size_t>(image.width) * channels; ++x) {
                 if (row[x]) return false;
             }
         }

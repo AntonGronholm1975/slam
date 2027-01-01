@@ -9,7 +9,10 @@ namespace slam {
 
 EnginePtr loadEngine(const std::filesystem::path& library) {
     // The handle is never closed: engines may leave threads and static objects behind.
-    void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+    std::error_code ec;
+    auto path = library;
+    if (!library.has_parent_path() && std::filesystem::exists(library, ec)) path = "./" / library;
+    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) throw Error(std::string("cannot load engine: ") + dlerror());
 
     using Entry = const EnginePlugin* (*)();
@@ -44,7 +47,7 @@ EnginePtr loadEngineByName(const std::string& name) {
         dirs.push_back(program.parent_path().parent_path() / "lib");
     }
     for (const auto& dir : dirs) {
-        if (fs::exists(dir / file)) return loadEngine(dir / file);
+        if (fs::exists(dir / file, ec)) return loadEngine(dir / file);
     }
     throw Error("engine '" + name + "' not found (" + file + "); set SLAM_PLUGIN_PATH");
 }

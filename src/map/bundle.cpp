@@ -3,8 +3,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <limits>
+#include <locale>
 
 namespace slam {
 namespace {
@@ -33,6 +35,7 @@ json readJson(const fs::path& file) {
 
 void writePoints(const fs::path& file, const std::vector<Eigen::Vector3d>& points) {
     std::ofstream out(file);
+    out.imbue(std::locale::classic());
     out << "ply\nformat ascii 1.0\nelement vertex " << points.size()
         << "\nproperty double x\nproperty double y\nproperty double z\nend_header\n";
     out.precision(std::numeric_limits<double>::max_digits10);
@@ -43,12 +46,21 @@ void writePoints(const fs::path& file, const std::vector<Eigen::Vector3d>& point
 
 std::vector<Eigen::Vector3d> readPoints(const fs::path& file) {
     std::ifstream in(file);
+    in.imbue(std::locale::classic());
     std::size_t count = 0;
     std::string line;
-    while (std::getline(in, line) && line != "end_header") {
-        if (line.rfind("element vertex ", 0) == 0) count = std::stoul(line.substr(15));
+    const auto invalid = [&] { throw Error("invalid point file " + file.string()); };
+    if (!std::getline(in, line) || line != "ply") invalid();
+    if (!std::getline(in, line) || line != "format ascii 1.0") invalid();
+    if (!std::getline(in, line) || line.rfind("element vertex ", 0) != 0) invalid();
+    const char* first = line.data() + 15;
+    const char* last = line.data() + line.size();
+    const auto parsed = std::from_chars(first, last, count);
+    if (parsed.ec != std::errc{} || parsed.ptr != last) invalid();
+    for (const char* expected : {"property double x", "property double y", "property double z",
+                                 "end_header"}) {
+        if (!std::getline(in, line) || line != expected) invalid();
     }
-    if (!in) throw Error("invalid point file " + file.string());
     std::vector<Eigen::Vector3d> points;
     for (std::size_t i = 0; i < count; ++i) {
         Eigen::Vector3d p;
@@ -61,6 +73,8 @@ std::vector<Eigen::Vector3d> readPoints(const fs::path& file) {
 }  // namespace
 
 void MapBundle::save(const fs::path& dir) const {
+    camera.validate();
+    if (fs::exists(dir / "manifest.json")) throw Error("map already exists in " + dir.string());
     fs::create_directories(engineDir(dir));
 
     json keyframes = json::array();
@@ -93,9 +107,9 @@ MapBundle MapBundle::load(const fs::path& dir) {
     MapBundle bundle;
     try {
         const auto manifest = readJson(dir / "manifest.json");
-        const int version = manifest.at("format_version").get<int>();
-        if (version != kFormatVersion) {
-            throw Error("unsupported map format version " + std::to_string(version));
+        const auto& version = manifest.at("format_version");
+        if (!version.is_number_integer() || version != kFormatVersion) {
+            throw Error("unsupported map format version " + version.dump());
         }
         bundle.engine = manifest.at("engine").get<std::string>();
         bundle.engineVersion = manifest.value("engine_version", std::string());
@@ -138,7 +152,8 @@ void MarkRecorder::add(const std::string& name, const Pose& cameraPose, const Ma
                       });
     Pending mark{name, {}};
     for (std::size_t i = 0; i < count; ++i) {
-        mark.anchors.push_back({nearest[i].id, nearest[i].pose.inverse() * position});
+        mark.anchors.push_back(
+            {nearest[i].id, nearest[i].pose.inverse() * position, nearest[i].pose.translation()});
     }
     pending_.push_back(std::move(mark));
 }
@@ -146,16 +161,28 @@ void MarkRecorder::add(const std::string& name, const Pose& cameraPose, const Ma
 std::vector<Mark> MarkRecorder::resolve(const MapSnapshot& final) const {
     std::vector<Mark> marks;
     for (const auto& pending : pending_) {
-        bool found = false;
+        std::vector<std::pair<const Anchor*, const Keyframe*>> surviving;
         for (const auto& anchor : pending.anchors) {
             const auto kf = std::find_if(final.keyframes.begin(), final.keyframes.end(),
                                          [&](const Keyframe& k) { return k.id == anchor.keyframe; });
             if (kf == final.keyframes.end()) continue;
-            marks.push_back({pending.name, kf->pose * anchor.offset});
-            found = true;
-            break;
+            surviving.emplace_back(&anchor, &*kf);
         }
-        if (!found) throw Error("mark '" + pending.name + "' is no longer part of the map");
+        if (surviving.empty()) throw Error("mark '" + pending.name + "' is no longer part of the map");
+        double originalDistanceSquared = 0;
+        double distanceProduct = 0;
+        for (std::size_t i = 0; i < surviving.size(); ++i) {
+            for (std::size_t j = i + 1; j < surviving.size(); ++j) {
+                const double before = (surviving[i].first->position - surviving[j].first->position).norm();
+                const double after = (surviving[i].second->pose.translation() -
+                                      surviving[j].second->pose.translation()).norm();
+                originalDistanceSquared += before * before;
+                distanceProduct += before * after;
+            }
+        }
+        const double scale = originalDistanceSquared > 0 ? distanceProduct / originalDistanceSquared : 1;
+        marks.push_back({pending.name, surviving.front().second->pose *
+                                           (scale * surviving.front().first->offset)});
     }
     return marks;
 }

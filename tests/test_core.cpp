@@ -5,6 +5,8 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <limits>
+#include <locale>
 
 namespace fs = std::filesystem;
 
@@ -35,9 +37,80 @@ TEST(Camera, RejectsInvalidInput) {
     EXPECT_THROW(slam::CameraModel::fromJson(c.toJson()), slam::Error);
 }
 
+TEST(Camera, RejectsNonFiniteValues) {
+    auto c = camera();
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    c.fx = inf;
+    EXPECT_THROW(c.validate(), slam::Error);
+    c = camera();
+    c.fy = inf;
+    EXPECT_THROW(c.validate(), slam::Error);
+    c = camera();
+    c.fps = inf;
+    EXPECT_THROW(c.validate(), slam::Error);
+    c = camera();
+    c.distortion = {0, 0, nan, 0};
+    EXPECT_THROW(c.validate(), slam::Error);
+}
+
+TEST(Camera, ReportsCloseFailure) {
+    if (fs::exists("/dev/full")) {
+        EXPECT_THROW(camera().save("/dev/full"), slam::Error);
+    }
+}
+
 TEST(Plugin, ReportsMissingAndForeignLibraries) {
     EXPECT_THROW(slam::loadEngineByName("does-not-exist"), slam::Error);
     EXPECT_THROW(slam::loadEngine("libm.so.6"), slam::Error);
+}
+
+TEST(Plugin, LoadsBareLocalFileAndSkipsInvalidSearchDirectories) {
+    const auto dir = tempDir("plugins");
+    fs::create_directories(dir);
+    const auto local = dir / "libslam_engine_fake.so";
+    fs::create_symlink(FAKE_ENGINE_PATH, local);
+    const auto previous = fs::current_path();
+    fs::current_path(dir);
+    EXPECT_NO_THROW(slam::loadEngine(local.filename()));
+    fs::current_path(previous);
+
+    const char* old = std::getenv("SLAM_PLUGIN_PATH");
+    const std::string saved = old ? old : "";
+    const bool hadOld = old != nullptr;
+    const auto path = (local / "not-a-directory").string() + ":" + dir.string();
+    setenv("SLAM_PLUGIN_PATH", path.c_str(), 1);
+    EXPECT_NO_THROW(slam::loadEngineByName("fake"));
+    EXPECT_THROW(slam::loadEngineByName("missing"), slam::Error);
+    if (hadOld) setenv("SLAM_PLUGIN_PATH", saved.c_str(), 1);
+    else unsetenv("SLAM_PLUGIN_PATH");
+}
+
+TEST(Plugin, FakeEngineScansPixelBytesButNotPadding) {
+    auto engine = slam::loadEngine(FAKE_ENGINE_PATH);
+    slam::EngineConfig config;
+    config.camera = camera();
+    engine->start(config);
+    const std::vector<std::uint8_t> rgb{0, 0, 255, 0};
+    slam::Frame frame;
+    frame.image = {rgb.data(), 1, 1, 4, slam::PixelFormat::Rgb8};
+    EXPECT_EQ(engine->process(frame).state, slam::TrackingState::Tracking);
+    const std::vector<std::uint8_t> black{0, 0, 0, 255};
+    frame.image.data = black.data();
+    EXPECT_EQ(engine->process(frame).state, slam::TrackingState::Lost);
+    const std::vector<std::uint8_t> depth{0, 1};
+    frame.image = {depth.data(), 1, 1, 2, slam::PixelFormat::Depth16};
+    EXPECT_EQ(engine->process(frame).state, slam::TrackingState::Tracking);
+    engine->stop();
+}
+
+TEST(Plugin, FakeEngineReportsCloseFailure) {
+    if (!fs::exists("/dev/full")) return;
+    const auto dir = tempDir("fake_close");
+    fs::create_directories(dir);
+    fs::create_symlink("/dev/full", dir / "fake.map");
+    auto engine = slam::loadEngine(FAKE_ENGINE_PATH);
+    EXPECT_THROW(engine->saveMap(dir), slam::Error);
 }
 
 TEST(Plugin, SavedMapCanBeLocalizedAgainstWithoutGrowing) {
@@ -83,9 +156,74 @@ TEST(Bundle, RoundTripPreservesData) {
 
 TEST(Bundle, RejectsUnknownFormatVersion) {
     const auto dir = tempDir("version");
-    fs::create_directories(dir);
-    std::ofstream(dir / "manifest.json") << R"({"format_version": 99})";
-    EXPECT_THROW(slam::MapBundle::load(dir), slam::Error);
+    slam::MapBundle bundle;
+    bundle.camera = camera();
+    bundle.save(dir);
+    std::ifstream in(dir / "manifest.json");
+    const std::string manifest((std::istreambuf_iterator<char>(in)), {});
+    const std::string original = "\"format_version\": 1";
+    const auto offset = manifest.find(original);
+    ASSERT_NE(offset, std::string::npos);
+    for (const char* version : {"99", "1.5", "1.0", "18446744073709551615", "\"1\""}) {
+        std::string modified = manifest;
+        modified.replace(offset, original.size(), std::string("\"format_version\": ") + version);
+        std::ofstream(dir / "manifest.json") << modified;
+        EXPECT_THROW(slam::MapBundle::load(dir), slam::Error);
+    }
+}
+
+TEST(Bundle, ValidatesCameraAndRefusesOverwrite) {
+    const auto dir = tempDir("safe_save");
+    slam::MapBundle bundle;
+    EXPECT_THROW(bundle.save(dir), slam::Error);
+    EXPECT_FALSE(fs::exists(dir));
+    bundle.camera = camera();
+    fs::create_directories(slam::MapBundle::engineDir(dir));
+    std::ofstream(slam::MapBundle::engineDir(dir) / "fake.map") << "engine";
+    bundle.map.points = {{1, 2, 3}};
+    bundle.save(dir);
+    bundle.map.points = {{4, 5, 6}};
+    EXPECT_THROW(bundle.save(dir), slam::Error);
+    EXPECT_EQ(slam::MapBundle::load(dir).map.points.at(0), Eigen::Vector3d(1, 2, 3));
+}
+
+namespace {
+class CommaDecimal : public std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+};
+}
+
+TEST(Bundle, PointsUseClassicLocale) {
+    const auto dir = tempDir("locale");
+    slam::MapBundle bundle;
+    bundle.camera = camera();
+    bundle.map.points = {{1.5, 2.25, 3.75}};
+    const auto old = std::locale();
+    std::locale::global(std::locale(old, new CommaDecimal));
+    bundle.save(dir);
+    const auto loaded = slam::MapBundle::load(dir);
+    std::locale::global(old);
+    EXPECT_EQ(loaded.map.points.at(0), bundle.map.points.at(0));
+    std::ifstream file(dir / "points.ply");
+    const std::string text((std::istreambuf_iterator<char>(file)), {});
+    EXPECT_NE(text.find("1.5 2.25 3.75"), std::string::npos);
+}
+
+TEST(Bundle, RejectsInvalidPointHeaders) {
+    const auto dir = tempDir("bad_ply");
+    slam::MapBundle bundle;
+    bundle.camera = camera();
+    bundle.save(dir);
+    for (const char* text : {
+             "end_header\n",
+             "ply\nformat binary_little_endian 1.0\nelement vertex 0\nproperty double x\nproperty double y\nproperty double z\nend_header\n",
+             "ply\nformat ascii 1.0\nelement vertex -1\nproperty double x\nproperty double y\nproperty double z\nend_header\n",
+             "ply\nformat ascii 1.0\nelement vertex 99999999999999999999999999\nproperty double x\nproperty double y\nproperty double z\nend_header\n",
+             "ply\nformat ascii 1.0\nelement vertex 0\nproperty double z\nproperty double y\nproperty double x\nend_header\n",
+             "ply\nformat ascii 1.0\nelement vertex 1\nproperty double x\nproperty double y\nproperty double z\nend_header\n1 2\n"}) {
+        std::ofstream(dir / "points.ply") << text;
+        EXPECT_THROW(slam::MapBundle::load(dir), slam::Error);
+    }
 }
 
 TEST(Marks, FollowMapCorrectionsAndSurviveKeyframeCulling) {
@@ -95,6 +233,7 @@ TEST(Marks, FollowMapCorrectionsAndSurviveKeyframeCulling) {
         kf.pose.translation().x() = i;
         now.keyframes.push_back(kf);
     }
+
     slam::Pose camera = slam::Pose::Identity();
     camera.translation() = Eigen::Vector3d(0.1, 0, 0);
     slam::MarkRecorder recorder;
@@ -107,4 +246,19 @@ TEST(Marks, FollowMapCorrectionsAndSurviveKeyframeCulling) {
     EXPECT_TRUE(marks.at(0).position.isApprox(Eigen::Vector3d(0.1, 5, 0)));
 
     EXPECT_THROW(recorder.resolve({}), slam::Error);
+}
+
+TEST(Marks, AppliesScaleCorrectionAndFallsBackForOneAnchor) {
+    slam::MapSnapshot now;
+    now.keyframes = {{1, 0, slam::Pose::Identity()}, {2, 0, slam::Pose::Identity()}};
+    now.keyframes[1].pose.translation().x() = 1;
+    slam::Pose pose = slam::Pose::Identity();
+    pose.translation().x() = 0.1;
+    slam::MarkRecorder recorder;
+    recorder.add("mark", pose, now);
+    auto corrected = now;
+    corrected.keyframes[1].pose.translation().x() = 2;
+    EXPECT_TRUE(recorder.resolve(corrected).at(0).position.isApprox(Eigen::Vector3d(0.2, 0, 0)));
+    corrected.keyframes.pop_back();
+    EXPECT_TRUE(recorder.resolve(corrected).at(0).position.isApprox(Eigen::Vector3d(0.1, 0, 0)));
 }
