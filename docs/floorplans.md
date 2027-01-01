@@ -63,8 +63,8 @@ time**, so this was repeated:
 
 | Mode | Runs | Typical position error of a run (median) | Failed |
 |------|------|------------------------------------------|--------|
-| one camera | 14 | 3 to 37 cm, half of the runs below 10 cm | 1: a mark was in a part that was never connected |
-| RGB-D | 6 | 4 to 6 cm | 0 |
+| one camera | 15 | 3 to 38 cm, below 10 cm in 6 runs | 1: a mark was in a part that was never connected |
+| RGB-D | 7 | 3 to 6 cm | 0 |
 
 Single positions were up to 0.9 m off in the worst runs. The robot turns quickly in this recording, which
 is hard for one camera; slow driving should do better. Marks were placed without human error.
