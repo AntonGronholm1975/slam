@@ -60,11 +60,11 @@ A map is a directory:
 
 ```
 my-map/
-  manifest.json    format version, engine, sensor mode, camera, scale, marks, alignment
+  manifest.json    format version, engine, sensor mode, camera, scale, marks
   keyframes.json   engine-neutral keyframe poses
   points.ply       engine-neutral sparse points
   engine/          opaque files owned by the engine
-  floorplan/       floor plan image and description, if one is attached
+  floorplan/       floor plan image, its resolution and alignment, if one is attached
 ```
 
 Everything outside `engine/` is readable by any engine or tool. The files in `engine/` are only usable by
@@ -81,6 +81,9 @@ with a floor plan:
    average camera "down" axis gives the direction of gravity. A wide-spread trajectory refines it.
 3. A 2D similarity transform is fitted from the projected marks to the floor plan points. Two marks are
    the minimum; three or more reveal mistakes through the residual error.
+
+The marks' positions on the plan are stored, so the alignment is computed again when a map is extended.
+See [floor plans](floorplans.md) for use and measured accuracy.
 
 ## Routing and driving
 

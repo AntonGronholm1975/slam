@@ -2,7 +2,7 @@
 
 A C++ SDK for mapping with SLAM, planning routes and driving small robots, with a replaceable SLAM engine.
 
-The project is under initial development. Mapping and localization work; floor plans, route
+The project is under initial development. Mapping, localization and floor plans work; route
 planning and driving are not implemented yet (see the [design](docs/design.md)). This software is
 **not certified for safety-critical use**.
 
@@ -29,6 +29,7 @@ build/bin/slam localize --map maps/home --camera 0
 - [Platforms: Jetson, Qualcomm, Docker](docs/platforms.md)
 - [Camera calibration](docs/calibration.md)
 - [Mapping and localization](docs/mapping.md)
+- [Floor plans, and moving maps between computers](docs/floorplans.md)
 - [Design](docs/design.md)
 - [Adding an engine](docs/adding-an-engine.md)
 - [ORB-SLAM3 engine](plugins/orbslam3/README.md)

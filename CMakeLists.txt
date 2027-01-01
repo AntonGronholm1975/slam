@@ -52,7 +52,7 @@ target_link_libraries(slam_core
   PUBLIC Eigen3::Eigen
   PRIVATE nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 
-slam_add_library(map src/map/bundle.cpp)
+slam_add_library(map src/map/bundle.cpp src/map/floorplan.cpp)
 target_link_libraries(slam_map PUBLIC slam::core PRIVATE nlohmann_json::nlohmann_json)
 
 find_package(OpenCV 4 QUIET COMPONENTS core imgproc imgcodecs videoio highgui calib3d)
