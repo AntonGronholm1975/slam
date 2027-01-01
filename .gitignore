@@ -1,0 +1,9 @@
+/build/
+/build-*/
+/data/
+/maps/
+/recordings/
+*.log
+.vscode/
+.cache/
+compile_commands.json
