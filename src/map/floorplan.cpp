@@ -1,5 +1,7 @@
 #include "slam/map/floorplan.hpp"
 
+#include "map_lock.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <Eigen/Eigenvalues>
@@ -7,8 +9,6 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/file.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -25,29 +25,6 @@ namespace fs = std::filesystem;
 
 constexpr int kFormatVersion = 1;
 constexpr int kMaxSide = 20000;
-
-class MapLock {
-public:
-    MapLock(const fs::path& dir, int operation) {
-        fd_ = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd_ < 0) throw Error("cannot open map " + dir.string() + ": " + std::strerror(errno));
-        int result;
-        do {
-            result = flock(fd_, operation);
-        } while (result != 0 && errno == EINTR);
-        if (result != 0) {
-            const std::string message = std::strerror(errno);
-            close(fd_);
-            throw Error("cannot lock map " + dir.string() + ": " + message);
-        }
-    }
-    ~MapLock() { close(fd_); }
-    MapLock(const MapLock&) = delete;
-    MapLock& operator=(const MapLock&) = delete;
-
-private:
-    int fd_;
-};
 
 class PlanStaging {
 public:
@@ -264,6 +241,7 @@ void AlignedPlan::save(const fs::path& mapDir) const {
                              {"position", {t.x(), t.y(), t.z()}}}},
                            {"points", points}};
 
+    const detail::MapLock lock(mapDir, LOCK_EX);
     const PlanStaging temporary(mapDir);
     const auto staging = temporary.path() / "plan";
     writePgm(staging / "plan.pgm", plan);
@@ -272,7 +250,6 @@ void AlignedPlan::save(const fs::path& mapDir) const {
     out.close();
     if (!out) throw Error("cannot write " + (staging / "floorplan.json").string());
     const auto target = mapDir / "floorplan";
-    const MapLock lock(mapDir, LOCK_EX);
     if (!fs::exists(target)) {
         if (renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) != 0) {
             throw Error("cannot publish " + target.string() + ": " + std::strerror(errno));
@@ -287,7 +264,7 @@ void AlignedPlan::save(const fs::path& mapDir) const {
 std::optional<AlignedPlan> AlignedPlan::load(const fs::path& mapDir) {
     const auto dir = mapDir / "floorplan";
     if (!fs::exists(mapDir)) return std::nullopt;
-    const MapLock lock(mapDir, LOCK_SH);
+    const detail::MapLock lock(mapDir, LOCK_SH);
     if (!fs::exists(dir)) return std::nullopt;
     std::ifstream in(dir / "floorplan.json");
     if (!in) throw Error("cannot read " + (dir / "floorplan.json").string());

@@ -1,5 +1,6 @@
 #include "commands.hpp"
 
+#include "../src/map/map_lock.hpp"
 #include "slam/map/floorplan.hpp"
 
 #include <opencv2/imgcodecs.hpp>
@@ -253,8 +254,15 @@ int exportMap(const Args& args) {
     args.rejectUnknown();
     MapBundle::load(dir);
 
+    const auto source = fs::canonical(dir);
+    const auto parent = fs::weakly_canonical(out.parent_path());
+    if (std::mismatch(source.begin(), source.end(), parent.begin(), parent.end()).first ==
+        source.end()) {
+        throw Error("export destination must be outside the map");
+    }
     const Staging staging(out);
     const auto archive = staging.path() / "map.tar.gz";
+    const detail::MapLock lock(dir, LOCK_SH);
     run({"tar", "--create", "--gzip", "--file", archive.string(), "--owner=0", "--group=0",
          "--numeric-owner", "--directory", fs::absolute(dir).string(), "."});
     publish(archive, out);

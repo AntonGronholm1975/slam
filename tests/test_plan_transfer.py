@@ -47,6 +47,49 @@ class PlanTransferTests(unittest.TestCase):
         return subprocess.run([SLAM, "import", "--in", str(archive), "--out", str(out)],
                               text=True, capture_output=True, env=env)
 
+    def run_export(self, source, out, env=None):
+        return subprocess.run([SLAM, "export", "--map", str(source), "--out", str(out)],
+                              text=True, capture_output=True, env=env)
+
+    def test_export_rejects_destinations_inside_map(self):
+        archive = self.archive("other", {"engine/data": b"data"})
+        source = self.path / "map"
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(source)
+        alias = self.path / "alias"
+        alias.symlink_to(source, target_is_directory=True)
+        for out in (source / "archive.tar.gz", source / "new/archive.tar.gz",
+                    alias / "new/archive.tar.gz"):
+            result = self.run_export(source, out)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("outside the map", result.stderr)
+            self.assertFalse(out.exists())
+        self.assertFalse((source / "new").exists())
+        self.assertFalse(any(p.name.startswith(".slam-") for p in source.iterdir()))
+        sibling = self.path / "map-sibling" / "archive.tar.gz"
+        result = self.run_export(source, sibling)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_export_holds_map_lock_during_archive_creation(self):
+        archive = self.archive("other", {"engine/data": b"data"})
+        source = self.path / "map"
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(source)
+        bindir = self.path / "bin"
+        bindir.mkdir()
+        wrapper = bindir / "tar"
+        wrapper.write_text('#!/bin/sh\n'
+                           'flock -n -x -E 42 "$MAP" -c true\n'
+                           '[ "$?" -eq 42 ] || exit 1\n'
+                           'exec /usr/bin/tar "$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", MAP=str(source))
+        out = self.path / "export.tar.gz"
+        result = self.run_export(source, out, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(out, "r:gz") as tar:
+            self.assertEqual(tar.extractfile("./engine/data").read(), b"data")
+
     def test_nested_engine_data_and_orb_atlas(self):
         out = self.path / "out"
         archive = self.archive("other", {"engine/nested/data": b"data"})
