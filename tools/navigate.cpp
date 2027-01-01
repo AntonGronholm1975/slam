@@ -164,7 +164,7 @@ int navigate(const Args& args, std::ostream& out) {
         if (result.pose) robot = robotFromCamera(aligned.alignment.toWorld(*result.pose), mount);
         loop.setPose(robot, received);
 
-        const auto state = loop.state();
+        auto state = loop.settledState();
         if (robot && (routes == 0 || state == FollowState::OffRoute)) {
             if (routes == kMaxRoutes) throw Error("left the route too often; giving up");
             auto route = planRoute(*grid, {robot->x, robot->y}, goal, planner);
@@ -172,6 +172,7 @@ int navigate(const Args& args, std::ostream& out) {
                       << std::endl;
             loop.follow(std::move(route), {grid, planner.robotRadius});
             ++routes;
+            state = loop.settledState();
         } else if (state != shown) {
             std::cerr << toString(state) << std::endl;
             shown = state;

@@ -287,6 +287,15 @@ int map(const Args& args) {
     if (!fs::create_directory(out)) {
         throw Error("--out already exists; choose a new path");
     }
+    /// Removes the unfinished map, so that the same path can be used again.
+    struct Unfinished {
+        const fs::path& path;
+        bool saved = false;
+        ~Unfinished() {
+            std::error_code ec;
+            if (!saved) fs::remove_all(path, ec);
+        }
+    } unfinished{out};
     if (!fs::create_directory(MapBundle::engineDir(out))) {
         throw Error("cannot create map engine directory");
     }
@@ -312,6 +321,7 @@ int map(const Args& args) {
         }
     }
     bundle.save(out);
+    unfinished.saved = true;
     engine->stop();
     std::cerr << "saved " << bundle.map.keyframes.size() << " keyframes, "
               << bundle.map.points.size() << " points and " << bundle.marks.size() << " marks to "
@@ -344,6 +354,17 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
     engine->start(config);
     std::cerr << "Localizing. Type `stop` or press Ctrl-C to end." << std::endl;
 
+    struct StopEngine {
+        ISlamEngine* engine;
+        ~StopEngine() {
+            if (!engine) return;
+            try {
+                engine->stop();
+            } catch (const std::exception& e) {
+                std::cerr << "error: " << e.what() << std::endl;
+            }
+        }
+    } stopEngine{engine.get()};
     /// Makes sure that the call is made before the engine shuts down, also after an error.
     class AtEnd {
     public:
@@ -383,6 +404,7 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
         if (key == 'q' || key == 27) stop = true;
     }
     atEnd.finish();
+    stopEngine.engine = nullptr;
     engine->stop();
     return counts;
 }

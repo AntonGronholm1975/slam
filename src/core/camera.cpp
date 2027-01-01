@@ -4,7 +4,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace slam {
@@ -37,6 +39,18 @@ std::string CameraModel::toJson() const {
     return j.dump(2);
 }
 
+namespace {
+
+/// The JSON library itself would silently cut off fractions and large values.
+int sizeFromJson(const nlohmann::json& j) {
+    if (!j.is_number_unsigned() || j.get<std::uint64_t>() > std::numeric_limits<int>::max()) {
+        throw Error("camera: width and height must be positive whole numbers");
+    }
+    return j.get<int>();
+}
+
+}  // namespace
+
 CameraModel CameraModel::fromJson(const std::string& text) {
     CameraModel camera;
     try {
@@ -44,8 +58,8 @@ CameraModel CameraModel::fromJson(const std::string& text) {
         const auto model = j.value("model", std::string("pinhole"));
         if (model == "fisheye") camera.type = Type::Fisheye;
         else if (model != "pinhole") throw Error("camera: unknown model '" + model + "'");
-        camera.width = j.at("width").get<int>();
-        camera.height = j.at("height").get<int>();
+        camera.width = sizeFromJson(j.at("width"));
+        camera.height = sizeFromJson(j.at("height"));
         camera.fps = j.value("fps", 30.0);
         camera.fx = j.at("fx").get<double>();
         camera.fy = j.at("fy").get<double>();
@@ -68,6 +82,7 @@ CameraModel CameraModel::load(const std::filesystem::path& file) {
 }
 
 void CameraModel::save(const std::filesystem::path& file) const {
+    validate();  // before an existing file is overwritten
     std::ofstream out(file);
     out << toJson() << '\n';
     out.close();

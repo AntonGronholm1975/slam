@@ -1,5 +1,7 @@
 #include "slam/map/bundle.hpp"
 
+#include "map_lock.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -18,6 +20,21 @@ json toJson(const Eigen::Vector3d& v) { return {v.x(), v.y(), v.z()}; }
 
 Eigen::Vector3d vectorFromJson(const json& j) {
     return {j.at(0).get<double>(), j.at(1).get<double>(), j.at(2).get<double>()};
+}
+
+/// The JSON library itself would silently convert fractions and negative values.
+std::uint64_t idFromJson(const json& j) {
+    if (!j.is_number_unsigned()) throw Error("invalid keyframe id " + j.dump());
+    return j.get<std::uint64_t>();
+}
+
+Timestamp timeFromJson(const json& j) {
+    if (!j.is_number_integer() ||
+        (j.is_number_unsigned() &&
+         j.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<Timestamp>::max()))) {
+        throw Error("invalid keyframe time " + j.dump());
+    }
+    return j.get<Timestamp>();
 }
 
 void writeFile(const fs::path& file, const std::string& text) {
@@ -74,8 +91,18 @@ std::vector<Eigen::Vector3d> readPoints(const fs::path& file) {
 
 void MapBundle::save(const fs::path& dir) const {
     camera.validate();
-    if (fs::exists(dir / "manifest.json")) throw Error("map already exists in " + dir.string());
+    for (const auto& kf : map.keyframes) {
+        if (!kf.pose.matrix().allFinite()) throw Error("map: invalid keyframe pose");
+    }
+    for (const auto& point : map.points) {
+        if (!point.allFinite()) throw Error("map: invalid point");
+    }
+    for (const auto& mark : marks) {
+        if (!mark.position.allFinite()) throw Error("map: invalid mark '" + mark.name + "'");
+    }
     fs::create_directories(engineDir(dir));
+    const detail::MapLock lock(dir, LOCK_EX);
+    if (fs::exists(dir / "manifest.json")) throw Error("map already exists in " + dir.string());
 
     json keyframes = json::array();
     for (const auto& kf : map.keyframes) {
@@ -99,8 +126,10 @@ void MapBundle::save(const fs::path& dir) const {
                         {"camera", json::parse(camera.toJson())},
                         {"metric_scale", metricScale},
                         {"marks", markList}};
-    // Written last: a directory without a manifest is not a map.
-    writeFile(dir / "manifest.json", manifest.dump(2) + "\n");
+    // Comes last and at once: a directory without a manifest is not a map, and can be saved to again.
+    const auto partial = dir / "manifest.json.partial";
+    writeFile(partial, manifest.dump(2) + "\n");
+    fs::rename(partial, dir / "manifest.json");
 }
 
 MapBundle MapBundle::load(const fs::path& dir) {
@@ -123,8 +152,8 @@ MapBundle MapBundle::load(const fs::path& dir) {
         for (const auto& j : readJson(dir / "keyframes.json")) {
             const auto& q = j.at("orientation_xyzw");
             Keyframe kf;
-            kf.id = j.at("id").get<std::uint64_t>();
-            kf.time = j.at("time_ns").get<Timestamp>();
+            kf.id = idFromJson(j.at("id"));
+            kf.time = timeFromJson(j.at("time_ns"));
             kf.pose = Eigen::Translation3d(vectorFromJson(j.at("position"))) *
                       Eigen::Quaterniond(q.at(3).get<double>(), q.at(0).get<double>(),
                                          q.at(1).get<double>(), q.at(2).get<double>())

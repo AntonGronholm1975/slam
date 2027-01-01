@@ -30,7 +30,9 @@ EnginePtr loadEngine(const std::filesystem::path& library) {
 
 EnginePtr loadEngineByName(const std::string& name) {
     namespace fs = std::filesystem;
-    if (name.find('/') != std::string::npos) return loadEngine(name);
+    if (name.find('/') != std::string::npos || fs::path(name).extension() == ".so") {
+        return loadEngine(name);
+    }
 
     const std::string file = "libslam_engine_" + name + ".so";
     std::vector<fs::path> dirs;

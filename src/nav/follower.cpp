@@ -86,6 +86,22 @@ Eigen::Vector2d PathFollower::target(const Eigen::Vector2d& position) const {
     return (close - position).norm() > 0.02 ? close : pointAt(progress_ + nearest + 0.05);
 }
 
+/// Where the robot is now, if it did what it was told since its position was measured.
+Pose2d PathFollower::predict(const Pose2d& robot, Timestamp poseTime, Timestamp now) const {
+    Pose2d pose = robot;
+    for (std::size_t i = 0; i < sent_.size(); ++i) {
+        const Timestamp from = std::max(sent_[i].time, poseTime);
+        const Timestamp to = i + 1 < sent_.size() ? sent_[i + 1].time : now;
+        if (to <= from) continue;
+        const double dt = toSeconds(to - from);
+        const double middle = pose.heading + 0.5 * sent_[i].command.angular * dt;
+        pose.x += sent_[i].command.linear * dt * std::cos(middle);
+        pose.y += sent_[i].command.linear * dt * std::sin(middle);
+        pose.heading += sent_[i].command.angular * dt;
+    }
+    return pose;
+}
+
 bool PathFollower::arcIsFree(const Pose2d& robot, double curvature, double length) const {
     if (!space_.grid) return true;
     const auto& grid = *space_.grid;
@@ -115,7 +131,17 @@ VelocityCommand PathFollower::halt(FollowState state) {
 }
 
 VelocityCommand PathFollower::update(Timestamp now, const std::optional<Pose2d>& robot,
-                                     Timestamp poseTime) {
+                                     Timestamp poseTime, double hold) {
+    if (!std::isfinite(hold) || !(hold > 0)) throw Error("follower: invalid hold time");
+    const auto command = steer(now, robot, poseTime, hold);
+    // Keep the command that was active when the oldest usable position was measured.
+    while (sent_.size() > 1 && toSeconds(now - sent_[1].time) > options_.poseTimeout) sent_.pop_front();
+    sent_.push_back({now, command});
+    return command;
+}
+
+VelocityCommand PathFollower::steer(Timestamp now, const std::optional<Pose2d>& robot,
+                                    Timestamp poseTime, double hold) {
     const double dt = lastUpdate_ ? std::clamp(toSeconds(now - *lastUpdate_), 0.0, 0.2) : 0.0;
     lastUpdate_ = now;
     if (state_ != FollowState::Driving && state_ != FollowState::Waiting) return halt(state_);
@@ -178,6 +204,17 @@ VelocityCommand PathFollower::update(Timestamp now, const std::optional<Pose2d>&
     speed = std::min(speed, std::sqrt(2 * options_.acceleration * std::max(0.0, remaining)) +
                                 0.1 * options_.maxSpeed);
     speed_ = std::min(speed, speed_ + options_.acceleration * dt);
+
+    // The robot has moved since its position was measured, and will go on until the next command.
+    constexpr double kDelay = 0.1;  // seconds until a stop takes effect
+    const Pose2d current = predict(*robot, poseTime, now);
+    for (int attempt = 0; !arcIsFree(current, curvature, speed_ * (hold + kDelay)); ++attempt) {
+        if (attempt == 3) {
+            speed_ = 0;  // wait for the next position
+            break;
+        }
+        speed_ *= 0.5;
+    }
     return {speed_, std::clamp(speed_ * curvature, -options_.maxTurnRate, options_.maxTurnRate)};
 }
 
@@ -207,13 +244,18 @@ Timestamp DriveLoop::now() {
 void DriveLoop::follow(Route route, FreeSpace space) {
     PathFollower follower(std::move(route), options_, std::move(space));
     std::lock_guard<std::mutex> lock(mutex_);
+    if (follower_) follower.continueFrom(*follower_);
     follower_ = std::move(follower);
+    ++changes_;
+    wakeUp_ = true;
+    wake_.notify_all();
 }
 
 void DriveLoop::setPose(const std::optional<Pose2d>& robot, Timestamp time) {
     std::lock_guard<std::mutex> lock(mutex_);
     pose_ = robot;
     poseTime_ = time;
+    ++changes_;
     wakeUp_ = true;
     wake_.notify_all();
 }
@@ -238,11 +280,22 @@ FollowState DriveLoop::state() const {
     return follower_ ? follower_->state() : FollowState::Waiting;
 }
 
+FollowState DriveLoop::settledState() {
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto change = changes_;
+        acted_.wait_for(lock, std::chrono::seconds(1),
+                        [&] { return actedOn_ >= change || !error_.empty(); });
+    }
+    return state();
+}
+
 void DriveLoop::run() {
     std::string error;
     try {
         while (true) {
             FollowState state = FollowState::Waiting;
+            std::uint64_t change = 0;
             {
                 std::lock_guard<std::mutex> driving(driveMutex_);
                 VelocityCommand command;
@@ -250,8 +303,10 @@ void DriveLoop::run() {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (quit_) break;
                     wakeUp_ = false;
+                    change = changes_;
                     if (follower_) {
-                        command = follower_->update(now(), pose_, poseTime_);
+                        command = follower_->update(now(), pose_, poseTime_,
+                                                    std::chrono::duration<double>(period_).count());
                         state = follower_->state();
                     }
                 }
@@ -259,6 +314,8 @@ void DriveLoop::run() {
                 else drive_.stop();
             }
             std::unique_lock<std::mutex> lock(mutex_);
+            actedOn_ = change;
+            acted_.notify_all();
             auto wait = period_;
             if (state == FollowState::Driving) {
                 // Do not keep moving after the position has become too old.
@@ -281,6 +338,7 @@ void DriveLoop::run() {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     error_ = error;
+    acted_.notify_all();
 }
 
 }  // namespace slam

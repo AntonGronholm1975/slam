@@ -370,3 +370,54 @@ TEST(DriveLoop, StopsWhenThePositionExpiresDuringASlowCommand) {
     ASSERT_TRUE(eventually([&] { return !drive.moving; }));
     EXPECT_LT(slam::toSeconds(slam::DriveLoop::now() - now), 0.25);
 }
+
+TEST(Planner, LeavesANarrowDoorOnTheSideOfTheGoal) {
+    // The robot fits in the door, but without the margin. The other room is a little closer.
+    const auto grid = slam::OccupancyGrid::fromPlan(twoRooms(0.36), 0.02);
+    const double middle = 3.31;
+    for (const double goal : {1.0, 5.0}) {
+        const auto route = slam::planRoute(grid, {goal > 3 ? 2.97 : 3.03, middle}, {goal, 1});
+        EXPECT_GE(smallestClearance(grid, route), slam::PlannerOptions{}.robotRadius);
+    }
+    EXPECT_THROW(slam::planRoute(grid, kStart, kGoal), slam::Error);
+}
+
+TEST(Follower, DoesNotReachAWallWhenPositionsCeaseOrCommandsAreRare) {
+    const slam::FloorPlan plan{200, 100, 0.02, std::vector<std::uint8_t>(20000, 255)};
+    const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(plan, 0.02));
+    for (const double hold : {0.05, 0.25, 1.0}) {
+        for (const double speed : {0.15, 1.2, 3.0}) {
+            auto fast = options();
+            fast.maxSpeed = speed;
+            fast.acceleration = 100;
+            slam::PathFollower follower({{2, 1}, {3.78, 1}}, fast, {grid, 0.15});
+            double x = 2;
+            slam::Timestamp time = 0;
+            const auto tick = static_cast<slam::Timestamp>(hold * 1e9);
+            // Positions arrive until the robot is close to the end, then no more.
+            slam::Pose2d seen{x, 1, 0};
+            slam::Timestamp seenAt = 0;
+            for (int i = 0; i < 400; ++i) {
+                time += tick;
+                if (x < 3.6) {
+                    seen.x = x;
+                    seenAt = time;
+                }
+                x += follower.update(time, seen, seenAt, hold).linear * hold;
+                ASSERT_LE(x, 4 - 0.15) << "hold " << hold << " speed " << speed;
+            }
+            EXPECT_GT(x, 3.4) << "hold " << hold << " speed " << speed;
+        }
+    }
+}
+
+TEST(DriveLoop, SettledStateIncludesTheLatestPosition) {
+    FakeDrive drive;
+    drive.delay = 20;
+    for (int i = 0; i < 20; ++i) {
+        slam::DriveLoop loop(drive, options(), 1);
+        loop.setPose(slam::Pose2d{1, 0, 0}, slam::DriveLoop::now());
+        loop.follow({{0.95, 0}, {1, 0}});
+        EXPECT_EQ(loop.settledState(), slam::FollowState::Arrived);
+    }
+}

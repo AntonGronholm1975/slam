@@ -3,10 +3,13 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <locale>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -274,4 +277,101 @@ TEST(Marks, SurviveHeavyKeyframeCulling) {
     recorder.add("start", slam::Pose::Identity(), now);
     now.keyframes.erase(now.keyframes.begin(), now.keyframes.begin() + 15);
     EXPECT_TRUE(recorder.resolve(now).at(0).position.isZero(1e-12));
+}
+
+TEST(Camera, RejectsSizesThatAreNotWholeNumbers) {
+    for (const char* width : {"640.5", "4294967936", "-640", "\"640\""}) {
+        const std::string text = std::string("{\"width\": ") + width +
+                                 ", \"height\": 480, \"fx\": 1, \"fy\": 1, \"cx\": 1, \"cy\": 1}";
+        EXPECT_THROW(slam::CameraModel::fromJson(text), slam::Error) << width;
+    }
+}
+
+TEST(Camera, InvalidModelDoesNotReplaceAFile) {
+    const auto dir = tempDir("camera_save");
+    fs::create_directories(dir);
+    camera().save(dir / "camera.json");
+    EXPECT_THROW(slam::CameraModel().save(dir / "camera.json"), slam::Error);
+    EXPECT_EQ(slam::CameraModel::load(dir / "camera.json").width, 4);
+}
+
+TEST(Plugin, NameCanBeALibraryFile) {
+    const auto dir = tempDir("plugin_file");
+    fs::create_directories(dir);
+    fs::create_symlink(FAKE_ENGINE_PATH, dir / "other.so");
+    const auto previous = fs::current_path();
+    fs::current_path(dir);
+    EXPECT_NO_THROW(slam::loadEngineByName("other.so"));
+    fs::current_path(previous);
+}
+
+TEST(Plugin, FakeEngineRejectsInvalidImageSizes) {
+    auto engine = slam::loadEngine(FAKE_ENGINE_PATH);
+    slam::EngineConfig config;
+    config.camera = camera();
+    engine->start(config);
+    const std::vector<std::uint8_t> pixels(16);
+    slam::Frame frame;
+    frame.image = {pixels.data(), -4, 4, 4, slam::PixelFormat::Gray8};
+    EXPECT_THROW(engine->process(frame), slam::Error);
+    frame.image = {pixels.data(), 4, 4, 4, slam::PixelFormat::Rgb8};  // rows need 12 bytes
+    EXPECT_THROW(engine->process(frame), slam::Error);
+}
+
+TEST(Bundle, FailedSaveCanBeRepeated) {
+    const auto dir = tempDir("retry");
+    slam::MapBundle bundle;
+    bundle.camera = camera();
+    bundle.marks = {{"door", {std::nan(""), 0, 0}}};
+    EXPECT_THROW(bundle.save(dir), slam::Error);
+    bundle.marks.clear();
+    bundle.map.points = {{0, 0, std::numeric_limits<double>::infinity()}};
+    EXPECT_THROW(bundle.save(dir), slam::Error);
+    bundle.map.points.clear();
+    fs::create_directories(dir);
+    fs::create_symlink("/dev/full", dir / "manifest.json.partial");
+    EXPECT_THROW(bundle.save(dir), slam::Error);
+    fs::remove(dir / "manifest.json.partial");
+    bundle.save(dir);
+    EXPECT_NO_THROW(slam::MapBundle::load(dir));
+}
+
+TEST(Bundle, OnlyOneOfSeveralSavesSucceeds) {
+    const auto dir = tempDir("race");
+    std::atomic<int> saved{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back([&, i] {
+            slam::MapBundle bundle;
+            bundle.camera = camera();
+            bundle.engine = std::to_string(i);
+            bundle.map.points.assign(2000, Eigen::Vector3d::Constant(i));
+            try {
+                bundle.save(dir);
+                ++saved;
+            } catch (const slam::Error&) {
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    EXPECT_EQ(saved, 1);
+    const auto loaded = slam::MapBundle::load(dir);
+    EXPECT_EQ(std::to_string(static_cast<int>(loaded.map.points.back().x())), loaded.engine);
+}
+
+TEST(Bundle, RejectsInvalidKeyframeNumbers) {
+    const auto dir = tempDir("numbers");
+    slam::MapBundle bundle;
+    bundle.camera = camera();
+    bundle.save(dir);
+    const std::string rest = ", \"position\": [0, 0, 0], \"orientation_xyzw\": [0, 0, 0, 1]}]";
+    const auto load = [&](const std::string& id, const std::string& time) {
+        std::ofstream(dir / "keyframes.json") << "[{\"id\": " + id + ", \"time_ns\": " + time + rest;
+        return slam::MapBundle::load(dir);
+    };
+    EXPECT_EQ(load("7", "-5").map.keyframes.at(0).time, -5);
+    EXPECT_THROW(load("-1", "0"), slam::Error);
+    EXPECT_THROW(load("1.5", "0"), slam::Error);
+    EXPECT_THROW(load("1", "0.5"), slam::Error);
+    EXPECT_THROW(load("1", "18446744073709551615"), slam::Error);
 }
