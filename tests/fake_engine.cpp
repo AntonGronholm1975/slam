@@ -27,6 +27,10 @@ public:
     slam::TrackingResult process(const slam::Frame& frame) override {
         if (!running_) throw slam::Error("fake: not started");
         if (frame.image.empty()) throw slam::Error("fake: empty image");
+        if (frame.image.width <= 0 || frame.image.height <= 0 ||
+            frame.image.stride < rowBytes(frame.image)) {
+            throw slam::Error("fake: invalid image size");
+        }
         slam::TrackingResult result;
         result.time = frame.time;
         if (black(frame.image)) {
@@ -65,15 +69,19 @@ private:
         return pose;
     }
 
-    static bool black(const slam::ImageView& image) {
+    static std::size_t rowBytes(const slam::ImageView& image) {
         std::size_t channels = 1;
         if (image.format == slam::PixelFormat::Rgb8 || image.format == slam::PixelFormat::Bgr8)
             channels = 3;
         else if (image.format == slam::PixelFormat::Depth16)
             channels = 2;
+        return static_cast<std::size_t>(image.width) * channels;
+    }
+
+    static bool black(const slam::ImageView& image) {
         for (int y = 0; y < image.height; ++y) {
             const auto* row = image.data + y * image.stride;
-            for (std::size_t x = 0; x < static_cast<std::size_t>(image.width) * channels; ++x) {
+            for (std::size_t x = 0; x < rowBytes(image); ++x) {
                 if (row[x]) return false;
             }
         }

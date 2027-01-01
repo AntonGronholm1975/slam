@@ -233,8 +233,13 @@ public:
         config_ = config;
         finished_ = false;
         lastTime_.reset();
-        system_ = std::make_unique<ORB_SLAM3::System>(vocabulary.string(), settings.path(),
-                                                      sensorType(config.mode), false);
+        try {
+            system_ = std::make_unique<ORB_SLAM3::System>(vocabulary.string(), settings.path(),
+                                                          sensorType(config.mode), false);
+        } catch (const std::exception& e) {
+            throw Error("orbslam3: cannot start, for example because the map was made with another "
+                        "vocabulary: " + std::string(e.what()));
+        }
         if (config.localizationOnly && !system_->LocalizeInLoadedMap()) {
             system_.reset();
             throw Error("orbslam3: the loaded map is empty");

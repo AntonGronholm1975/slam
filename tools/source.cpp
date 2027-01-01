@@ -154,7 +154,7 @@ std::unique_ptr<Source> openSource(const Args& args, int width, int height, doub
     }
     if (needDepth) throw Error("RGB-D modes need --dataset with depth images");
     if (args.has("video")) return std::make_unique<VideoSource>(args.get("video"), fps);
-    const int index = static_cast<int>(args.number("camera", 0));
+    const int index = args.integer("camera", 0, 0, 1000);
     return std::make_unique<CameraSource>(index, width, height, fps);
 }
 
@@ -163,6 +163,7 @@ DatasetWriter::DatasetWriter(const fs::path& dir) : dir_(dir) {
     fs::create_directories(dir / "rgb");
     std::ofstream list(dir / "rgb.txt");
     list << "# timestamp filename\n";
+    list.close();
     if (!list) throw Error("cannot write " + (dir / "rgb.txt").string());
 }
 
@@ -176,6 +177,7 @@ void DatasetWriter::write(const Captured& frame) {
     std::ofstream list(dir_ / "rgb.txt", std::ios::app);
     list << frame.time / 1'000'000'000 << '.' << std::setw(9) << std::setfill('0')
          << frame.time % 1'000'000'000 << ' ' << name.str() << '\n';
+    list.close();
     if (!list) throw Error("cannot write " + (dir_ / "rgb.txt").string());
     ++count_;
 }

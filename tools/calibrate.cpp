@@ -41,10 +41,10 @@ int calibrate(const Args& args) {
     const cv::Size board = parseBoard(args.get("board", "9x6"));
     const double square = args.number("square", 0.025);
     const bool fisheye = args.has("fisheye");
-    const auto wanted = static_cast<std::size_t>(args.number("views", 30));
+    const auto wanted = static_cast<std::size_t>(args.integer("views", 30, 8, 1000));
     const double fps = args.number("fps", 30);
-    auto source = openSource(args, static_cast<int>(args.number("width", 640)),
-                             static_cast<int>(args.number("height", 480)), fps, false);
+    auto source = openSource(args, args.integer("width", 640, 0, 20000),
+                             args.integer("height", 480, 0, 20000), fps, false);
     Preview preview(args);
     args.rejectUnknown();
 
@@ -125,8 +125,8 @@ int calibrate(const Args& args) {
 int record(const Args& args) {
     const std::filesystem::path out = args.require("out");
     const double duration = args.number("duration", 0);
-    auto source = openSource(args, static_cast<int>(args.number("width", 640)),
-                             static_cast<int>(args.number("height", 480)), args.number("fps", 30),
+    auto source = openSource(args, args.integer("width", 640, 0, 20000),
+                             args.integer("height", 480, 0, 20000), args.number("fps", 30),
                              false);
     Preview preview(args);
     args.rejectUnknown();

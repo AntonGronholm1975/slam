@@ -4,6 +4,8 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -22,7 +24,8 @@ struct VelocityCommand {
 class IRobotDrive {
 public:
     virtual ~IRobotDrive() = default;
-    /// Called many times per second. The robot must stop by itself when the calls cease.
+    /// Called many times per second. The robot must stop by itself when the calls cease. Should return
+    /// at once: the robot is driven more slowly near walls if this takes longer than a period.
     virtual void drive(const VelocityCommand& command) = 0;
     /// Must stop the robot at once. May be called repeatedly.
     virtual void stop() = 0;
@@ -74,17 +77,23 @@ public:
     PathFollower(Route route, FollowerOptions options, FreeSpace space = {});
 
     /// `robot` is the latest known position, measured at `poseTime`. Both times are from the same
-    /// clock.
-    VelocityCommand update(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime);
-    void stop() {
-        if (state_ != FollowState::Arrived) state_ = FollowState::Stopped;
-    }
+    /// clock. The command must be replaced after at most `hold` seconds, as the way is checked for
+    /// walls only that far. Robots are expected to do what they were told since `poseTime`.
+    VelocityCommand update(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime,
+                           double hold = 0.05);
+    /// Call before the first update if the robot may still be moving from commands of `previous`.
+    void continueFrom(const PathFollower& previous) { sent_ = previous.sent_; }
+    /// `now` is when the robot stops, from the clock given to update().
+    void stop(Timestamp now);
     FollowState state() const { return state_; }
 
 private:
     Eigen::Vector2d pointAt(double distance) const;
     Eigen::Vector2d target(const Eigen::Vector2d& position) const;
-    bool arcIsFree(const Pose2d& robot, double curvature, double length) const;
+    double freeLength(const Pose2d& robot, double curvature, double length) const;
+    Pose2d predict(const Pose2d& robot, Timestamp poseTime, Timestamp now) const;
+    VelocityCommand steer(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime,
+                          double hold);
     VelocityCommand halt(FollowState state);
 
     Route route_;
@@ -96,6 +105,11 @@ private:
     bool turning_ = false;
     FreeSpace space_;
     std::optional<Timestamp> blockedSince_;
+    struct Sent {
+        Timestamp time;
+        VelocityCommand command;
+    };
+    std::deque<Sent> sent_;  ///< recent commands, oldest first
     std::optional<Timestamp> lastUpdate_;
 };
 
@@ -119,6 +133,9 @@ public:
     void stop();
     /// Throws slam::Error if the robot could not be commanded.
     FollowState state() const;
+    /// Like state(), but first waits, for at most a second, until the latest position and route have
+    /// been acted on.
+    FollowState settledState();
 
 private:
     void run();
@@ -135,6 +152,8 @@ private:
     std::string error_;
     bool quit_ = false;
     bool wakeUp_ = false;
+    std::condition_variable acted_;
+    std::uint64_t changes_ = 0, actedOn_ = 0;
     std::thread thread_;
 };
 

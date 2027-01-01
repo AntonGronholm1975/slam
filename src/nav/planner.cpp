@@ -101,7 +101,13 @@ public:
         return cost;
     }
 
-    std::vector<Eigen::Vector2i> run(const Eigen::Vector2i& start, const Eigen::Vector2i& goal) const {
+    struct Seed {
+        Eigen::Vector2i cell;
+        double cost;  ///< in cells
+    };
+
+    /// Cells from the best of the seeds to the goal, empty if there is no way.
+    std::vector<Eigen::Vector2i> run(const std::vector<Seed>& seeds, const Eigen::Vector2i& goal) const {
         const auto count = static_cast<std::size_t>(grid_.width()) * static_cast<std::size_t>(grid_.height());
         const auto id = [&](int x, int y) {
             return static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_.width()) +
@@ -114,8 +120,10 @@ public:
         std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
         const auto estimate = [&](int x, int y) { return std::hypot(x - goal.x(), y - goal.y()); };
 
-        best[id(start.x(), start.y())] = 0;
-        open.emplace(estimate(start.x(), start.y()), id(start.x(), start.y()));
+        for (const auto& [cell, cost] : seeds) {
+            best[id(cell.x(), cell.y())] = cost;
+            open.emplace(cost + estimate(cell.x(), cell.y()), id(cell.x(), cell.y()));
+        }
         const auto goalId = id(goal.x(), goal.y());
         while (!open.empty()) {
             const auto [priority, current] = open.top();
@@ -151,27 +159,27 @@ public:
     }
 
     /// The start may lack the margin, because the robot does not follow routes exactly, but the robot
-    /// must fit. Finds the nearest cell with the margin that can be reached without touching a wall.
-    Eigen::Vector2i nearestFree(const Eigen::Vector2d& position) const {
+    /// must fit. Finds all nearby cells with the margin that can be reached without touching a wall:
+    /// the nearest may be on the wrong side of a narrow door.
+    std::vector<Seed> seeds(const Eigen::Vector2d& position) const {
         const auto cell = grid_.cellAt(position);
-        if (isFree(cell.x(), cell.y())) return cell;
+        if (isFree(cell.x(), cell.y())) return {{cell, 0}};
         if (!fits(cell.x(), cell.y())) {
             throw Error("plan: the robot is too close to a wall to start; move it away");
         }
         const int reach = static_cast<int>(std::ceil((required() + 0.2) / grid_.cellSize()));
-        std::optional<Eigen::Vector2i> found;
-        double nearest = std::numeric_limits<double>::infinity();
+        std::vector<Seed> found;
         for (int y = cell.y() - reach; y <= cell.y() + reach; ++y) {
             for (int x = cell.x() - reach; x <= cell.x() + reach; ++x) {
                 const double distance = std::hypot(x - cell.x(), y - cell.y());
-                if (distance >= nearest || distance > reach || !isFree(x, y)) continue;
-                if (!fitsAlong(position, grid_.center(x, y))) continue;
-                found = Eigen::Vector2i(x, y);
-                nearest = distance;
+                if (distance > reach || !isFree(x, y) || !fitsAlong(position, grid_.center(x, y))) {
+                    continue;
+                }
+                found.push_back({Eigen::Vector2i(x, y), distance * costAt(0)});
             }
         }
-        if (!found) throw Error("plan: there is no way out from the start");
-        return *found;
+        if (found.empty()) throw Error("plan: there is no way out from the start");
+        return found;
     }
 
 private:
@@ -323,11 +331,10 @@ Route planRoute(const OccupancyGrid& grid, const Eigen::Vector2d& start, const E
     if (!search.isFree(goalCell.x(), goalCell.y())) {
         throw Error("plan: the robot does not fit at the goal");
     }
-    const auto startCell = search.nearestFree(start);
-    const auto cells = search.run(startCell, goalCell);
+    const auto cells = search.run(search.seeds(start), goalCell);
     if (cells.empty()) throw Error("plan: there is no route wide enough for the robot");
 
-    const bool startIsFree = grid.cellAt(start) == startCell;
+    const bool startIsFree = grid.cellAt(start) == cells.front();
     Route route;
     if (startIsFree) route.push_back(start);
     for (const auto& cell : cells) route.push_back(grid.center(cell.x(), cell.y()));

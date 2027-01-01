@@ -2,6 +2,7 @@
 
 #include "slam/core/types.hpp"
 
+#include <cmath>
 #include <map>
 #include <set>
 #include <string>
@@ -48,10 +49,19 @@ public:
             std::size_t end = 0;
             const auto text = get(name);
             const double value = std::stod(text, &end);
-            if (end == text.size()) return value;
+            if (end == text.size() && std::isfinite(value)) return value;
         } catch (const std::exception&) {
         }
         throw Error("--" + name + " must be a number");
+    }
+
+    int integer(const std::string& name, int fallback, int least, int most) const {
+        const double value = number(name, fallback);
+        if (value < least || value > most || value != std::floor(value)) {
+            throw Error("--" + name + " must be a whole number from " + std::to_string(least) +
+                        " to " + std::to_string(most));
+        }
+        return static_cast<int>(value);
     }
 
     std::multimap<std::string, std::string> all(const std::string& name) const {
