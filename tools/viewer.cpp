@@ -248,9 +248,10 @@ void Viewer::map(const MapSnapshot& snapshot) {
             impl_->stream.log("world/trajectory/" + std::to_string(part), rerun::Clear::FLAT);
         }
         impl_->clearedParts = ++impl_->trajectoryParts;
-        for (const char* path : {"world/points", "world/keyframes", "plan/keyframes"}) {
+        for (const char* path : {"world/points", "world/keyframes"}) {
             impl_->stream.log(path, rerun::Clear::FLAT);
         }
+        if (impl_->aligned) impl_->stream.log("plan/keyframes", rerun::Clear::FLAT);
         return;
     }
     impl_->showsMap = true;
@@ -287,7 +288,7 @@ void Viewer::marks(const std::vector<Mark>& marks) {
         if (!impl_->showsMarks) return;
         impl_->showsMarks = false;
         impl_->stream.log("world/marks", rerun::Clear::FLAT);
-        impl_->stream.log("plan/marks", rerun::Clear::FLAT);
+        if (impl_->aligned) impl_->stream.log("plan/marks", rerun::Clear::FLAT);
         return;
     }
     impl_->showsMarks = true;
