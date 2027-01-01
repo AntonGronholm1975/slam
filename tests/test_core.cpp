@@ -302,6 +302,8 @@ TEST(Plugin, NameCanBeALibraryFile) {
     const auto previous = fs::current_path();
     fs::current_path(dir);
     EXPECT_NO_THROW(slam::loadEngineByName("other.so"));
+    fs::create_symlink(FAKE_ENGINE_PATH, dir / "other.so.1");
+    EXPECT_NO_THROW(slam::loadEngineByName("other.so.1"));
     fs::current_path(previous);
 }
 

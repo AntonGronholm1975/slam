@@ -30,7 +30,8 @@ EnginePtr loadEngine(const std::filesystem::path& library) {
 
 EnginePtr loadEngineByName(const std::string& name) {
     namespace fs = std::filesystem;
-    if (name.find('/') != std::string::npos || fs::path(name).extension() == ".so") {
+    if (name.find('/') != std::string::npos || fs::path(name).extension() == ".so" ||
+        name.find(".so.") != std::string::npos) {
         return loadEngine(name);
     }
 

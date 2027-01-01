@@ -293,7 +293,7 @@ int map(const Args& args) {
         bool saved = false;
         ~Unfinished() {
             std::error_code ec;
-            if (!saved) fs::remove_all(path, ec);
+            if (!saved && !fs::exists(path / "manifest.json", ec)) fs::remove_all(path, ec);
         }
     } unfinished{out};
     if (!fs::create_directory(MapBundle::engineDir(out))) {

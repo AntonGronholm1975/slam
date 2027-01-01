@@ -24,7 +24,8 @@ struct VelocityCommand {
 class IRobotDrive {
 public:
     virtual ~IRobotDrive() = default;
-    /// Called many times per second. The robot must stop by itself when the calls cease.
+    /// Called many times per second. The robot must stop by itself when the calls cease. Should return
+    /// at once: the robot is driven more slowly near walls if this takes longer than a period.
     virtual void drive(const VelocityCommand& command) = 0;
     /// Must stop the robot at once. May be called repeatedly.
     virtual void stop() = 0;
@@ -82,15 +83,14 @@ public:
                            double hold = 0.05);
     /// Call before the first update if the robot may still be moving from commands of `previous`.
     void continueFrom(const PathFollower& previous) { sent_ = previous.sent_; }
-    void stop() {
-        if (state_ != FollowState::Arrived) state_ = FollowState::Stopped;
-    }
+    /// `now` is when the robot stops, from the clock given to update().
+    void stop(Timestamp now);
     FollowState state() const { return state_; }
 
 private:
     Eigen::Vector2d pointAt(double distance) const;
     Eigen::Vector2d target(const Eigen::Vector2d& position) const;
-    bool arcIsFree(const Pose2d& robot, double curvature, double length) const;
+    double freeLength(const Pose2d& robot, double curvature, double length) const;
     Pose2d predict(const Pose2d& robot, Timestamp poseTime, Timestamp now) const;
     VelocityCommand steer(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime,
                           double hold);
