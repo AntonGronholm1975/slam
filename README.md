@@ -8,7 +8,7 @@ planning and driving are not implemented yet (see the [design](docs/design.md)).
 
 ## Quick start
 
-Requires CMake 3.23 or later.
+Requires CMake 3.22 or later (Ubuntu 22.04 or newer).
 
 ```sh
 sudo apt install git cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev \
@@ -26,6 +26,7 @@ build/bin/slam localize --map maps/home --camera 0
 ## Documentation
 
 - [Building](docs/building.md)
+- [Platforms: Jetson, Qualcomm, Docker](docs/platforms.md)
 - [Camera calibration](docs/calibration.md)
 - [Mapping and localization](docs/mapping.md)
 - [Design](docs/design.md)

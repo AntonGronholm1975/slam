@@ -1,7 +1,7 @@
 # Building
 
-Verified on Ubuntu 26.04 x86_64. CI builds on Ubuntu 22.04 and 24.04, x86_64 and arm64.
-Jetson and Qualcomm boards have not been tested on real hardware yet.
+Works on Ubuntu 22.04, 24.04 and 26.04, on x86_64 and arm64. For Jetson and Qualcomm boards (not
+tested on real hardware yet) and Docker, see [platforms](platforms.md).
 
 ## Dependencies
 
@@ -24,6 +24,13 @@ For an existing clone without the engine, run `git submodule update --init`.
 
 The ORB-SLAM3 sources need a lot of memory to compile. On boards with 8 GB or less, lower the
 job count (`-j2`).
+
+There are also presets: `release`, `debug` and `sanitize` (address and
+undefined behaviour checks, without the engine). For example:
+
+```sh
+cmake --preset sanitize && cmake --build --preset sanitize && ctest --preset sanitize
+```
 
 ## Options
 

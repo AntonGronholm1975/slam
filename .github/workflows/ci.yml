@@ -44,3 +44,34 @@ jobs:
           cmake --build build -j3
       - name: Test
         run: ctest --test-dir build --output-on-failure && build/bin/slam --help
+
+  # GitHub has no 26.04 runners, and its 22.04 runners have a newer CMake than Ubuntu 22.04.
+  docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        ubuntu: ["22.04", "26.04"]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build and test
+        run: docker build --build-arg UBUNTU=${{ matrix.ubuntu }} --build-arg JOBS=3 -t slam .
+      - name: Run
+        run: docker run --rm slam
+
+  sanitize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libeigen3-dev nlohmann-json3-dev libgtest-dev
+      - name: Build and test
+        run: |
+          cmake --preset sanitize
+          cmake --build --preset sanitize
+          ctest --preset sanitize
