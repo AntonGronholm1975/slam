@@ -26,7 +26,8 @@ public:
     virtual ~IRobotDrive() = default;
     /// Called many times per second. The robot must stop by itself when the calls cease. The motors
     /// must act on the command, and the call return, within FollowerOptions::motorDelay: walls are
-    /// only checked for that.
+    /// only checked for that. Commands, stops included, must take effect in the order given: never
+    /// act on an older one after a newer one.
     virtual void drive(const VelocityCommand& command) = 0;
     /// Must stop the robot at once. May be called repeatedly.
     virtual void stop() = 0;
@@ -88,6 +89,11 @@ public:
     void continueFrom(const PathFollower& previous) { sent_ = previous.sent_; }
     /// Ends the route. Every later command is zero.
     void stop();
+    /// Call if the command from the latest update() reaches the robot's code noticeably later than
+    /// its `now`: the delays are counted from then.
+    void dispatched(Timestamp when) {
+        if (!sent_.empty()) sent_.back().time = when;
+    }
     /// Call when the robot has been told to stop by other means than a command from update().
     void stopped(Timestamp now) { sent_.push_back({now, {}}); }
     FollowState state() const { return state_; }

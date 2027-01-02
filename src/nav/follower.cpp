@@ -372,6 +372,11 @@ void DriveLoop::run() {
                         state = follower_->state();
                     }
                 }
+                {
+                    // The delays count from here, not from before the command was worked out.
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (follower_) follower_->dispatched(now());
+                }
                 if (state == FollowState::Driving) drive_.drive(command);
                 else drive_.stop();
                 sending = std::chrono::steady_clock::now() - start;

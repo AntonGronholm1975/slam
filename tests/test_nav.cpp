@@ -573,6 +573,24 @@ TEST(Follower, DoesNotHitAWallWhenTheMotorsAreLate) {
     }
 }
 
+TEST(Follower, CountsDelaysFromWhenACommandWasDispatched) {
+    // A stop that left late may still find the robot moving when the next position is measured.
+    const slam::FloorPlan plan{200, 100, 0.02, std::vector<std::uint8_t>(20000, 255)};
+    const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(plan, 0.02));
+    auto fast = options();
+    fast.maxSpeed = 1;
+    fast.acceleration = 100;
+    const slam::Pose2d robot{3.69, 1, 0};
+    const auto speedAfterStop = [&](slam::Timestamp dispatched) {
+        slam::PathFollower follower({{3, 1}, {3.835, 1}}, fast, {grid, 0.15});
+        for (int i = 1; i < 10; ++i) follower.update(i * kTick, slam::Pose2d{3, 1, 0}, i * kTick);  // fast
+        follower.update(10 * kTick, std::nullopt, 10 * kTick);  // position unknown: stop
+        follower.dispatched(dispatched);
+        return follower.update(15 * kTick, robot, 15 * kTick).linear;
+    };
+    EXPECT_LT(speedAfterStop(14 * kTick), 0.5 * speedAfterStop(10 * kTick));
+}
+
 TEST(DriveLoop, AllowsForRobotCodeThatIsSlowTheFirstTime) {
     class Robot : public slam::IRobotDrive {
     public:
