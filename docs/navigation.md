@@ -52,8 +52,17 @@ motors in `set_wheels()`. Run it first with the wheels off the ground.
 | `--goal-tolerance` | 0.1 | Metres |
 | `--camera-forward`, `--camera-left` | 0 | Metres from the turning centre to the camera |
 | `--camera-yaw` | 0 | Degrees the camera points left of straight ahead |
+| `--motor-delay` | 0.2 | Seconds at most until the wheels act on a command, see below |
 
 The exit status is 0 on arrival, 2 if it was ended earlier and 1 after an error.
+
+## Motor delay
+
+Commands take a while to reach the motors. Near walls, `navigate` assumes that each command takes
+effect at any time up to 0.2 s after it was sent, and drives slowly enough for the worst of that.
+**Measure your robot.** If the wheels can react later than that, give the longest delay with
+`--motor-delay SECONDS` (`FollowerOptions::motorDelay` in C++); longer delays are not covered. The
+motor side must also keep the order: never act on an older command after a newer one.
 
 ## When it stops
 

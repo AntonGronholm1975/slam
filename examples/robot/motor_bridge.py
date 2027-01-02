@@ -15,7 +15,11 @@ WATCHDOG = 0.3  # stop if the last command is older than this many seconds
 
 
 def set_wheels(left, right):
-    """Speed of each wheel in m/s, forward is positive."""
+    """Speed of each wheel in m/s, forward is positive.
+
+    The wheels must follow within 0.2 s of the command being sent, or within what is given to
+    `slam navigate --motor-delay`: walls are only checked for that.
+    """
     print(f"left {left:+.3f}  right {right:+.3f}", flush=True)
 
 

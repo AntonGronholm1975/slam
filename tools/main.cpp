@@ -35,7 +35,7 @@ const char* kUsage =
     "  import    --in FILE.tar.gz --out MAP\n"
     "  plan      --map MAP --from PLACE --to PLACE [--robot-radius METRES] [--overlay IMAGE]\n"
     "  navigate  --map MAP --to PLACE <source> [--robot-radius METRES] [--max-speed M/S]\n"
-    "            [--max-turn-rate RAD/S] [--camera-forward METRES]\n"
+    "            [--max-turn-rate RAD/S] [--camera-forward METRES] [--motor-delay SECONDS]\n"
     "\n"
     "PLACE: a mark, or X,Y in metres on the floor plan\n"
     "<source>: --camera N | --video FILE | --dataset DIR [--depth-factor F] [--fast]\n"
