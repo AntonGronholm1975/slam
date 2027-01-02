@@ -95,17 +95,50 @@ Eigen::Vector2d PathFollower::target(const Eigen::Vector2d& position) const {
     return (close - position).norm() > 0.02 ? close : pointAt(progress_ + nearest + 0.05);
 }
 
-/// Where the robot is now, if it did what it was told since its position was measured.
-Pose2d PathFollower::predict(const Pose2d& robot, Timestamp poseTime, Timestamp now) const {
+/// Whether the robot stays clear of walls if `next` is sent now. Each command takes effect at any
+/// time up to `delay` after it was sent, on its own, and stays until a later one does. So the robot
+/// is followed along the middle of what it can be doing, with a margin for how far off that can be.
+bool PathFollower::staysClear(const Pose2d& robot, Timestamp poseTime, Timestamp now,
+                              const VelocityCommand& next, double hold, double delay) const {
+    if (!space_.grid) return true;
+    const auto& grid = *space_.grid;
+    // The measured position can be a little too close already; then it must not get worse.
+    const double needed = std::min(space_.robotRadius, grid.clearance({robot.x, robot.y}));
+    constexpr double kSlack = 0.01;  // metres of error from timing that are accepted
+    const double sentNext = toSeconds(now - poseTime);
+    const double end = sentNext + hold + delay;  // the command after `next` has taken effect
     Pose2d pose = robot;
-    for (std::size_t i = 0; i < sent_.size(); ++i) {
-        const Timestamp from = std::max(sent_[i].time, poseTime);
-        const Timestamp to = i + 1 < sent_.size() ? sent_[i + 1].time : now;
-        if (to <= from) continue;
-        const double dt = toSeconds(to - from);
-        pose = alongArc(pose, sent_[i].command.linear * dt, sent_[i].command.angular * dt);
+    double error = 0, headingError = 0;
+    for (double t = 0; t < end;) {
+        double dt = std::min(0.01, end - t);
+        // The range of what the motors can be doing now: the latest command that must have taken
+        // effect, at first standing still, and every one sent since.
+        double slowest = 0, fastest = 0, rightmost = 0, leftmost = 0;
+        const auto consider = [&](double sent, const VelocityCommand& command) {
+            if (sent <= t - delay) {
+                slowest = fastest = command.linear;
+                rightmost = leftmost = command.angular;
+            } else if (sent < t + dt) {
+                slowest = std::min(slowest, command.linear);
+                fastest = std::max(fastest, command.linear);
+                rightmost = std::min(rightmost, command.angular);
+                leftmost = std::max(leftmost, command.angular);
+            }
+        };
+        for (const auto& sent : sent_) consider(toSeconds(sent.time - poseTime), sent.command);
+        consider(sentNext, next);
+
+        const double top = std::max(std::abs(slowest), std::abs(fastest));
+        if (top * dt > 0.5 * grid.cellSize()) dt = 0.5 * grid.cellSize() / top;  // look at every cell
+
+        pose = alongArc(pose, 0.5 * (slowest + fastest) * dt, 0.5 * (rightmost + leftmost) * dt);
+        headingError += 0.5 * (leftmost - rightmost) * dt;
+        error += 0.5 * (fastest - slowest) * dt + top * headingError * dt;
+        const double clearance = grid.clearance({pose.x, pose.y});
+        if (clearance <= 0 || clearance < needed + std::max(0.0, error - kSlack)) return false;
+        t += dt;
     }
-    return pose;
+    return true;
 }
 
 /// How far the robot can drive along an arc, at most `length`, before it would touch a wall.
@@ -217,15 +250,24 @@ VelocityCommand PathFollower::steer(Timestamp now, const std::optional<Pose2d>& 
                                 0.1 * options_.maxSpeed);
     speed_ = std::min(speed, speed_ + options_.acceleration * dt);
 
-    // The robot has moved since its position was measured, and will go on until the next command
-    // takes effect. Commands may take effect at once or up to `delay` late: where the robot is then
-    // differs, as it is the same as having started to follow them that much earlier.
-    const double ahead = speed_ * (hold + delay);
-    for (const double late : {0.0, 0.5 * delay, delay}) {
-        const Pose2d then = predict(*robot, poseTime - static_cast<Timestamp>(late * 1e9), now);
-        speed_ = std::min(speed_, freeLength(then, curvature, ahead) / (hold + delay));
+    // The robot has moved since its position was measured, and goes on as told before until this
+    // command takes effect. Drive as fast as stays clear of walls however late the motors are.
+    const auto command = [&](double speed) {
+        return VelocityCommand{
+            speed, std::clamp(speed * curvature, -options_.maxTurnRate, options_.maxTurnRate)};
+    };
+    const auto clear = [&](double speed) {
+        return staysClear(*robot, poseTime, now, command(speed), hold, delay);
+    };
+    if (!clear(speed_)) {
+        double safe = 0, unsafe = speed_;
+        for (int i = 0; i < 8; ++i) {
+            const double middle = 0.5 * (safe + unsafe);
+            (clear(middle) ? safe : unsafe) = middle;
+        }
+        speed_ = safe;
     }
-    return {speed_, std::clamp(speed_ * curvature, -options_.maxTurnRate, options_.maxTurnRate)};
+    return command(speed_);
 }
 
 DriveLoop::DriveLoop(IRobotDrive& drive, FollowerOptions options, double rate)
@@ -305,12 +347,13 @@ FollowState DriveLoop::settledState() {
 
 void DriveLoop::run() {
     std::string error;
-    std::chrono::nanoseconds longest(0);  // slowest call of the robot's code so far
+    std::chrono::nanoseconds longest(0);  // slowest cycle that sent a motion command so far
     try {
         while (true) {
             FollowState state = FollowState::Waiting;
             std::uint64_t change = 0;
             std::chrono::nanoseconds sending(0);
+            const auto start = std::chrono::steady_clock::now();
             {
                 std::lock_guard<std::mutex> driving(driveMutex_);
                 VelocityCommand command;
@@ -321,13 +364,14 @@ void DriveLoop::run() {
                     change = changes_;
                     if (follower_) {
                         using Seconds = std::chrono::duration<double>;
-                        command = follower_->update(now(), pose_, poseTime_,
-                                                    Seconds(std::max(period_, longest)).count(),
+                        // The robot's code may take as long as the motors may be late.
+                        const Seconds hold = std::max({Seconds(period_), Seconds(longest),
+                                                       Seconds(options_.motorDelay)});
+                        command = follower_->update(now(), pose_, poseTime_, hold.count(),
                                                     Seconds(longest).count());
                         state = follower_->state();
                     }
                 }
-                const auto start = std::chrono::steady_clock::now();
                 if (state == FollowState::Driving) drive_.drive(command);
                 else drive_.stop();
                 sending = std::chrono::steady_clock::now() - start;

@@ -58,10 +58,10 @@ The exit status is 0 on arrival, 2 if it was ended earlier and 1 after an error.
 
 ## Motor delay
 
-Commands take a while to reach the motors. Near walls, `navigate` assumes that they take effect at
-once or up to 0.2 s late, and drives slowly enough for either. **Measure your robot.** If the wheels
-can react later than that, give the longest delay with `--motor-delay SECONDS`
-(`FollowerOptions::motorDelay` in C++); walls are not checked for longer delays.
+Commands take a while to reach the motors. Near walls, `navigate` assumes that each command takes
+effect at any time up to 0.2 s after it was sent, and drives slowly enough for the worst of that.
+**Measure your robot.** If the wheels can react later than that, give the longest delay with
+`--motor-delay SECONDS` (`FollowerOptions::motorDelay` in C++); longer delays are not covered.
 
 ## When it stops
 

@@ -528,7 +528,8 @@ TEST(Follower, RememberedMotionEndsWithAStop) {
 }
 
 TEST(Follower, DoesNotHitAWallWhenTheMotorsAreLate) {
-    // Curves as fast as the wheels are late, with positions that are 0.45 s old.
+    // Curves as fast as the wheels are late, with positions that are 0.45 s old. Each command takes
+    // effect after its own delay of up to 0.3 s.
     slam::FloorPlan plan{200, 200, 0.02, std::vector<std::uint8_t>(40000, 255)};
     const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(plan, 0.02));
     auto fast = options();
@@ -536,30 +537,65 @@ TEST(Follower, DoesNotHitAWallWhenTheMotorsAreLate) {
     fast.maxTurnRate = 3;
     fast.acceleration = 100;
     fast.maxDeviation = 3;
+    fast.motorDelay = 0.3;
     const slam::Route route{{0.4, 0.4}, {3.6, 0.4}, {3.6, 3.6}, {0.4, 3.6}, {0.4, 0.8}};
-    for (const int late : {0, 2, 4, 6}) {  // ticks of 50 ms
-        fast.motorDelay = 0.3;
+    std::mt19937 random(7);
+    // The same delay for all, in ticks of 50 ms, or a new one for each command.
+    for (const int fixed : {0, 2, 4, 6, -1, -2, -3, -4, -5, -6, -7, -8}) {
         slam::PathFollower follower(route, fast, {grid, 0.15});
         std::vector<slam::Pose2d> past{{0.4, 0.4, 0}};
         std::vector<slam::VelocityCommand> commands;
+        std::vector<int> effective;
+        slam::VelocityCommand acting;
+        int latest = -1;
         for (int i = 1; i < 2000; ++i) {
             const int seen = std::min(std::max(0, i - 9), i - 1);
             commands.push_back(follower.update(i * kTick, past[static_cast<std::size_t>(seen)],
                                                std::max(0, i - 9) * kTick));
-            const int acting = static_cast<int>(commands.size()) - 1 - late;
-            const auto command = acting >= 0 ? commands[static_cast<std::size_t>(acting)]
-                                             : slam::VelocityCommand{};
+            effective.push_back(i + (fixed >= 0 ? fixed : static_cast<int>(random() % 7)));
+            // A command that takes effect after a newer one already has is never obeyed.
+            for (int c = static_cast<int>(commands.size()) - 1; c > latest; --c) {
+                if (effective[static_cast<std::size_t>(c)] > i) continue;
+                latest = c;
+                acting = commands[static_cast<std::size_t>(c)];
+            }
             slam::Pose2d robot = past.back();
             for (int k = 0; k < 50; ++k) {
-                robot.x += command.linear * std::cos(robot.heading) * 0.001;
-                robot.y += command.linear * std::sin(robot.heading) * 0.001;
-                robot.heading += command.angular * 0.001;
+                robot.x += acting.linear * std::cos(robot.heading) * 0.001;
+                robot.y += acting.linear * std::sin(robot.heading) * 0.001;
+                robot.heading += acting.angular * 0.001;
             }
             past.push_back(robot);
             ASSERT_GE(std::min({robot.x, robot.y, 4 - robot.x, 4 - robot.y}), 0.15 - 0.005)
-                << "late " << late << " at " << i;
+                << "delay " << fixed << " at " << i;
         }
+        EXPECT_EQ(follower.state(), slam::FollowState::Arrived) << "delay " << fixed;
     }
+}
+
+TEST(DriveLoop, AllowsForRobotCodeThatIsSlowTheFirstTime) {
+    class Robot : public slam::IRobotDrive {
+    public:
+        void drive(const slam::VelocityCommand& command) override {
+            double none = 0;
+            if (command.linear > 0) first.compare_exchange_strong(none, command.linear);
+        }
+        void stop() override {}
+        std::atomic<double> first{0};
+    } robot;
+    const slam::FloorPlan plan{200, 100, 0.02, std::vector<std::uint8_t>(20000, 255)};
+    const auto grid = std::make_shared<const slam::OccupancyGrid>(slam::OccupancyGrid::fromPlan(plan, 0.02));
+    auto fast = options();
+    fast.maxSpeed = 2;
+    fast.acceleration = 100;
+    fast.motorDelay = 0.5;  // the first call may take this long
+    slam::DriveLoop loop(robot, fast);
+    loop.follow({{3.55, 1}, {3.78, 1}}, {grid, 0.15});  // 0.3 m before the wall
+    ASSERT_TRUE(eventually([&] {
+        loop.setPose(slam::Pose2d{3.55, 1, 0}, slam::DriveLoop::now());
+        return robot.first > 0;
+    }));
+    EXPECT_LT(robot.first, 0.45);  // 0.55 if only the period were allowed for
 }
 
 TEST(DriveLoop, RemembersTheSlowestCommand) {
@@ -621,5 +657,5 @@ TEST(DriveLoop, MotionDuringAStopIsRemembered) {
     const int before = robot.drives;
     loop.follow(route, {grid, 0.15});
     ASSERT_TRUE(eventually([&] { return robot.drives > before + 1; }));
-    EXPECT_LT(robot.speed, 0.45);  // 0.62 if the stop was recorded before it was sent
+    EXPECT_LT(robot.speed, 0.45);  // more if the new route forgot the motion before the stop
 }

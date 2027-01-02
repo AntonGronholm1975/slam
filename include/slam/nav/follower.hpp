@@ -96,7 +96,8 @@ private:
     Eigen::Vector2d pointAt(double distance) const;
     Eigen::Vector2d target(const Eigen::Vector2d& position) const;
     double freeLength(const Pose2d& robot, double curvature, double length) const;
-    Pose2d predict(const Pose2d& robot, Timestamp poseTime, Timestamp now) const;
+    bool staysClear(const Pose2d& robot, Timestamp poseTime, Timestamp now,
+                    const VelocityCommand& next, double hold, double delay) const;
     VelocityCommand steer(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime,
                           double hold, double delay);
     VelocityCommand halt(FollowState state);
