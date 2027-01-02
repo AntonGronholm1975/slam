@@ -30,7 +30,7 @@ Pose2d robotFromCamera(const Pose2d& camera, const CameraMount& mount) {
 
 void FollowerOptions::validate() const {
     for (double value : {maxSpeed, maxTurnRate, acceleration, lookahead, maxCornerCut, goalTolerance,
-                         maxDeviation, poseTimeout}) {
+                         maxDeviation, poseTimeout, motorDelay}) {
         if (!std::isfinite(value) || !(value > 0)) {
             throw Error("follower: all limits must be finite and positive");
         }
@@ -124,10 +124,9 @@ double PathFollower::freeLength(const Pose2d& robot, double curvature, double le
     return length;
 }
 
-void PathFollower::stop(Timestamp now) {
+void PathFollower::stop() {
     if (state_ != FollowState::Arrived) state_ = FollowState::Stopped;
     speed_ = 0;
-    sent_.push_back({now, {}});
 }
 
 VelocityCommand PathFollower::halt(FollowState state) {
@@ -139,17 +138,22 @@ VelocityCommand PathFollower::halt(FollowState state) {
 }
 
 VelocityCommand PathFollower::update(Timestamp now, const std::optional<Pose2d>& robot,
-                                     Timestamp poseTime, double hold) {
-    if (!std::isfinite(hold) || !(hold > 0)) throw Error("follower: invalid hold time");
-    const auto command = steer(now, robot, poseTime, hold);
-    // Keep the command that was active when the oldest usable position was measured.
-    while (sent_.size() > 1 && toSeconds(now - sent_[1].time) > options_.poseTimeout) sent_.pop_front();
+                                     Timestamp poseTime, double hold, double motorDelay) {
+    if (!std::isfinite(hold) || !(hold > 0) || !std::isfinite(motorDelay)) {
+        throw Error("follower: invalid hold time or motor delay");
+    }
+    const double delay = std::max(options_.motorDelay, motorDelay);
+    const auto command = steer(now, robot, poseTime, hold, delay);
+    // Keep the command that may have been active when the oldest usable position was measured.
+    while (sent_.size() > 1 && toSeconds(now - sent_[1].time) > options_.poseTimeout + delay) {
+        sent_.pop_front();
+    }
     sent_.push_back({now, command});
     return command;
 }
 
 VelocityCommand PathFollower::steer(Timestamp now, const std::optional<Pose2d>& robot,
-                                    Timestamp poseTime, double hold) {
+                                    Timestamp poseTime, double hold, double delay) {
     const double dt = lastUpdate_ ? std::clamp(toSeconds(now - *lastUpdate_), 0.0, 0.2) : 0.0;
     lastUpdate_ = now;
     if (state_ != FollowState::Driving && state_ != FollowState::Waiting) return halt(state_);
@@ -213,11 +217,14 @@ VelocityCommand PathFollower::steer(Timestamp now, const std::optional<Pose2d>& 
                                 0.1 * options_.maxSpeed);
     speed_ = std::min(speed, speed_ + options_.acceleration * dt);
 
-    // The robot has moved since its position was measured, and will go on until the next command.
-    constexpr double kDelay = 0.1;  // seconds until a stop takes effect
-    const Pose2d current = predict(*robot, poseTime, now);
-    const double ahead = speed_ * (hold + kDelay);
-    speed_ = std::min(speed_, freeLength(current, curvature, ahead) / (hold + kDelay));
+    // The robot has moved since its position was measured, and will go on until the next command
+    // takes effect. Commands may take effect at once or up to `delay` late: where the robot is then
+    // differs, as it is the same as having started to follow them that much earlier.
+    const double ahead = speed_ * (hold + delay);
+    for (const double late : {0.0, 0.5 * delay, delay}) {
+        const Pose2d then = predict(*robot, poseTime - static_cast<Timestamp>(late * 1e9), now);
+        speed_ = std::min(speed_, freeLength(then, curvature, ahead) / (hold + delay));
+    }
     return {speed_, std::clamp(speed_ * curvature, -options_.maxTurnRate, options_.maxTurnRate)};
 }
 
@@ -266,7 +273,7 @@ void DriveLoop::setPose(const std::optional<Pose2d>& robot, Timestamp time) {
 void DriveLoop::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (follower_) follower_->stop(now());
+        if (follower_) follower_->stop();
     }
     // A command that is being sent now finishes first; later ones see the stopped follower.
     std::lock_guard<std::mutex> driving(driveMutex_);
@@ -275,6 +282,9 @@ void DriveLoop::stop() {
     } catch (const std::exception& e) {
         throw Error(std::string("drive: ") + e.what());
     }
+    // Only now the robot was told: until here it may have been moving.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (follower_) follower_->stopped(now());
 }
 
 FollowState DriveLoop::state() const {
@@ -295,12 +305,12 @@ FollowState DriveLoop::settledState() {
 
 void DriveLoop::run() {
     std::string error;
-    std::chrono::nanoseconds sending(0);  // how long the robot's code took last time
+    std::chrono::nanoseconds longest(0);  // slowest call of the robot's code so far
     try {
         while (true) {
             FollowState state = FollowState::Waiting;
             std::uint64_t change = 0;
-            const auto start = std::chrono::steady_clock::now();
+            std::chrono::nanoseconds sending(0);
             {
                 std::lock_guard<std::mutex> driving(driveMutex_);
                 VelocityCommand command;
@@ -310,14 +320,18 @@ void DriveLoop::run() {
                     wakeUp_ = false;
                     change = changes_;
                     if (follower_) {
+                        using Seconds = std::chrono::duration<double>;
                         command = follower_->update(now(), pose_, poseTime_,
-                                                    std::chrono::duration<double>(std::max(period_, sending)).count());
+                                                    Seconds(std::max(period_, longest)).count(),
+                                                    Seconds(longest).count());
                         state = follower_->state();
                     }
                 }
+                const auto start = std::chrono::steady_clock::now();
                 if (state == FollowState::Driving) drive_.drive(command);
                 else drive_.stop();
                 sending = std::chrono::steady_clock::now() - start;
+                if (state == FollowState::Driving) longest = std::max(longest, sending);
             }
             std::unique_lock<std::mutex> lock(mutex_);
             actedOn_ = change;

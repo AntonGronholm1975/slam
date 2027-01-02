@@ -24,8 +24,9 @@ struct VelocityCommand {
 class IRobotDrive {
 public:
     virtual ~IRobotDrive() = default;
-    /// Called many times per second. The robot must stop by itself when the calls cease. Should return
-    /// at once: the robot is driven more slowly near walls if this takes longer than a period.
+    /// Called many times per second. The robot must stop by itself when the calls cease. The motors
+    /// must act on the command, and the call return, within FollowerOptions::motorDelay: walls are
+    /// only checked for that.
     virtual void drive(const VelocityCommand& command) = 0;
     /// Must stop the robot at once. May be called repeatedly.
     virtual void stop() = 0;
@@ -49,6 +50,7 @@ struct FollowerOptions {
     double goalTolerance = 0.1;  ///< metres
     double maxDeviation = 0.4;  ///< metres from the route before stopping
     double poseTimeout = 0.5;  ///< seconds without a new position before stopping
+    double motorDelay = 0.2;  ///< seconds at most until the motors act on a command
 
     void validate() const;
 };
@@ -77,14 +79,17 @@ public:
     PathFollower(Route route, FollowerOptions options, FreeSpace space = {});
 
     /// `robot` is the latest known position, measured at `poseTime`. Both times are from the same
-    /// clock. The command must be replaced after at most `hold` seconds, as the way is checked for
-    /// walls only that far. Robots are expected to do what they were told since `poseTime`.
+    /// clock. The next command must follow after at most `hold` seconds, as the way is checked for
+    /// walls only that far. Robots are expected to do what they were told, up to motorDelay late.
+    /// Give a longer `motorDelay` if the robot was seen to be slower than that.
     VelocityCommand update(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime,
-                           double hold = 0.05);
+                           double hold = 0.05, double motorDelay = 0);
     /// Call before the first update if the robot may still be moving from commands of `previous`.
     void continueFrom(const PathFollower& previous) { sent_ = previous.sent_; }
-    /// `now` is when the robot stops, from the clock given to update().
-    void stop(Timestamp now);
+    /// Ends the route. Every later command is zero.
+    void stop();
+    /// Call when the robot has been told to stop by other means than a command from update().
+    void stopped(Timestamp now) { sent_.push_back({now, {}}); }
     FollowState state() const { return state_; }
 
 private:
@@ -93,7 +98,7 @@ private:
     double freeLength(const Pose2d& robot, double curvature, double length) const;
     Pose2d predict(const Pose2d& robot, Timestamp poseTime, Timestamp now) const;
     VelocityCommand steer(Timestamp now, const std::optional<Pose2d>& robot, Timestamp poseTime,
-                          double hold);
+                          double hold, double delay);
     VelocityCommand halt(FollowState state);
 
     Route route_;

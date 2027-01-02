@@ -145,6 +145,7 @@ int navigate(const Args& args, std::ostream& out) {
     follower.maxTurnRate = args.number("max-turn-rate", follower.maxTurnRate);
     follower.lookahead = args.number("lookahead", follower.lookahead);
     follower.goalTolerance = args.number("goal-tolerance", follower.goalTolerance);
+    follower.motorDelay = args.number("motor-delay", follower.motorDelay);
     follower.validate();
     CameraMount mount;
     mount.forward = args.number("camera-forward", 0);

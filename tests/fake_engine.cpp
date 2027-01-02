@@ -2,6 +2,7 @@
 // Every non-black frame moves the camera 0.1 units forward.
 #include "slam/core/engine.hpp"
 
+#include <cstdlib>
 #include <fstream>
 
 namespace {
@@ -60,7 +61,11 @@ public:
         if (!out) throw slam::Error("fake: cannot save map");
     }
 
-    void stop() override { running_ = false; }
+    void stop() override {
+        running_ = false;
+        // Lets tests of the command line tool see that the engine was shut down properly.
+        if (const char* file = std::getenv("SLAM_FAKE_STOPPED")) std::ofstream(file) << "stopped\n";
+    }
 
 private:
     static slam::Pose poseAt(int frame) {

@@ -69,6 +69,30 @@ private:
     Timestamp first_ = 0;
 };
 
+/// Stops a started engine, also when an error ends the command.
+class EngineStopper {
+public:
+    explicit EngineStopper(ISlamEngine& engine) : engine_(&engine) {}
+    ~EngineStopper() {
+        if (!engine_) return;
+        try {
+            engine_->stop();
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << std::endl;
+        }
+    }
+    EngineStopper(const EngineStopper&) = delete;
+    EngineStopper& operator=(const EngineStopper&) = delete;
+    void stop() {
+        auto* engine = engine_;
+        engine_ = nullptr;
+        engine->stop();
+    }
+
+private:
+    ISlamEngine* engine_;
+};
+
 std::map<std::string, std::string> engineOptions(const Args& args) {
     std::map<std::string, std::string> options;
     for (const auto& entry : args.all("option")) {
@@ -202,6 +226,7 @@ int map(const Args& args) {
     Pacer pacer(!source->live() && !fast);
     CommandInput input;
     engine->start(config);
+    EngineStopper stopper(*engine);
     std::cerr << "Mapping. Type `mark <name>` to remember this place, `stop` or Ctrl-C to save."
               << std::endl;
 
@@ -342,7 +367,7 @@ int map(const Args& args) {
     unfinished.saved = true;
     viewer.map(bundle.map);
     viewer.marks(bundle.marks);
-    engine->stop();
+    stopper.stop();
     std::cerr << "saved " << bundle.map.keyframes.size() << " keyframes, "
               << bundle.map.points.size() << " points and " << bundle.marks.size() << " marks to "
               << out.string() << std::endl;
@@ -381,17 +406,7 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
     engine->start(config);
     std::cerr << "Localizing. Type `stop` or press Ctrl-C to end." << std::endl;
 
-    struct StopEngine {
-        ISlamEngine* engine;
-        ~StopEngine() {
-            if (!engine) return;
-            try {
-                engine->stop();
-            } catch (const std::exception& e) {
-                std::cerr << "error: " << e.what() << std::endl;
-            }
-        }
-    } stopEngine{engine.get()};
+    EngineStopper stopper(*engine);
     /// Makes sure that the call is made before the engine shuts down, also after an error.
     class AtEnd {
     public:
@@ -432,8 +447,7 @@ FrameCounts followCamera(const Args& args, const fs::path& dir, const MapBundle&
         if (key == 'q' || key == 27) stop = true;
     }
     atEnd.finish();
-    stopEngine.engine = nullptr;
-    engine->stop();
+    stopper.stop();
     return counts;
 }
 
